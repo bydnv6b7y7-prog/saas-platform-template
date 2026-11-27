@@ -178,7 +178,13 @@ export function useAssistantLifecycle(
       dispatch({ type: "run-failed", runId });
     }
     try {
-      copilotkit.stopAgent({ agent });
+      // @copilotkit/react-core and @copilotkit/core resolve @ag-ui/client@1.0.5
+      // through different Zod peer graphs (v4 vs v3), so Bun emits two private-type
+      // identities for AbstractAgent even though useAgent() returns the same runtime
+      // instance owned by copilotkit. Keep the cast isolated at this adapter edge.
+      copilotkit.stopAgent({
+        agent: agent as unknown as Parameters<typeof copilotkit.stopAgent>[0]["agent"],
+      });
     } catch {
       console.error("[assistant] Stop failed");
       try {

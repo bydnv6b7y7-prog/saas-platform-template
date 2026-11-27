@@ -7,26 +7,26 @@
       "packages/*"
     ],
     "catalog": {
-      "dotenv": "^18.0.9",
+      "dotenv": "^18.0.10",
       "zod": "^4.6.7",
       "typescript": "^7.0.2",
-      "@types/bun": "^1.4.4",
-      "hono": "^4.13.14",
-      "@trpc/server": "^11.22.1",
-      "better-auth": "1.7.14",
-      "@better-auth/stripe": "1.7.14",
+      "@types/bun": "^1.4.5",
+      "hono": "^4.13.22",
+      "@trpc/server": "^11.31.3",
+      "better-auth": "1.7.28",
+      "@better-auth/stripe": "1.7.28",
       "stripe": "23.1.0",
       "drizzle-orm": "^0.45.4",
-      "jose": "^6.2.14",
-      "lucide-react": "^1.66.0",
+      "jose": "^6.2.18",
+      "lucide-react": "^1.81.0",
       "next-themes": "^0.4.6",
       "react": "^19.3.1",
       "react-dom": "^19.3.1",
       "sonner": "^2.0.8",
-      "@trpc/client": "^11.22.1",
-      "@types/react": "^19.3.0",
+      "@trpc/client": "^11.31.3",
+      "@types/react": "^19.3.3",
       "@types/react-dom": "^19.3.0",
-      "tailwindcss": "^4.3.3"
+      "tailwindcss": "^4.3.5"
     }
   },
   "type": "module",
@@ -75,10 +75,10 @@
     "@northwind/config": "workspace:*",
     "@types/bun": "catalog:",
     "aws4fetch": "^1.0.20",
-    "axe-core": "4.14.0",
-    "playwright": "1.64.1",
-    "turbo": "^2.11.10",
+    "axe-core": "4.14.1",
+    "playwright": "1.65.1",
+    "turbo": "^2.11.13",
     "typescript": "catalog:"
   },
-  "packageManager": "bun@1.4.4"
+  "packageManager": "bun@1.4.5"
 }

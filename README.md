@@ -42,7 +42,7 @@ analytics and e2e steps. Its guide, `example-notes.md` in the docs folder, expla
 
 ## Run it locally
 
-Requirements: [Bun](https://bun.sh) 1.4.4 and Docker.
+Requirements: [Bun](https://bun.sh) 1.4.5 and Docker.
 
 ```bash
 cp apps/server/.env.example apps/server/.env   # set BETTER_AUTH_SECRET (openssl rand -base64 32)

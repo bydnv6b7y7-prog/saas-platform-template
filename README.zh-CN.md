@@ -40,7 +40,7 @@
 
 ## 本地运行
 
-需要：[Bun](https://bun.sh) 1.4.4 和 Docker。
+需要：[Bun](https://bun.sh) 1.4.5 和 Docker。
 
 ```bash
 cp apps/server/.env.example apps/server/.env   # 设置 BETTER_AUTH_SECRET（openssl rand -base64 32）

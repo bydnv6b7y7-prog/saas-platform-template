@@ -6,7 +6,7 @@ RUN mkdir /out && cp package.json bun.lock bunfig.toml /out/ \
   && for manifest in apps/*/package.json packages/*/package.json; do mkdir -p "/out/$(dirname "$manifest")" && cp "$manifest" "/out/$manifest"; done
 
 FROM node:24-slim AS builder
-COPY --from=oven/bun:1.4.4 /usr/local/bin/bun /usr/local/bin/bun
+COPY --from=oven/bun:1.4.5 /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /app
 ENV SKIP_ENV_VALIDATION=1
 
@@ -32,7 +32,7 @@ ENV NODE_ENV=production
 RUN cd apps/web && bun run build
 
 FROM node:24-slim AS runner
-COPY --from=oven/bun:1.4.4 /usr/local/bin/bun /usr/local/bin/bun
+COPY --from=oven/bun:1.4.5 /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /app
 
 ARG BUILD_SHA=development

@@ -16,24 +16,63 @@ import { parseArgs } from "node:util";
 import { runGoldenPath, type StepResult } from "../test/e2e/golden-path";
 import { productE2E } from "../packages/product/e2e";
 import { startMockLlm } from "../test/e2e/mock-llm";
+import { buildE2EComposeConfig, resolveServicePort } from "./e2e-runtime";
 import { applyCors, preflight } from "./storage-cors";
 
 const { values } = parseArgs({ args: Bun.argv.slice(2), options: { "no-build": { type: "boolean", default: false } } });
 const root = new URL("..", import.meta.url).pathname;
 const artifacts = `${root}.tmp/e2e`;
 const PORT = { api: 3200, web: 3201, llm: 3202 };
+const usedPorts = new Set<number>([PORT.api, PORT.web, PORT.llm]);
+const postgresPort = await resolveServicePort(process.env.POSTGRES_PORT, "POSTGRES_PORT", usedPorts);
+const mailpitPort = await resolveServicePort(process.env.MAILPIT_PORT, "MAILPIT_PORT", usedPorts);
+const s3Port = await resolveServicePort(process.env.S3_PORT, "S3_PORT", usedPorts);
+const compose = buildE2EComposeConfig(process.env, {
+  postgres: postgresPort,
+  mailpit: mailpitPort,
+  s3: s3Port,
+});
 const apiUrl = `http://localhost:${PORT.api}`;
 const webUrl = `http://localhost:${PORT.web}`;
-const mailpitUrl = `http://localhost:${process.env.MAILPIT_PORT ?? 8025}`;
-const s3Url = `http://localhost:${process.env.S3_PORT ?? 8333}`;
+const mailpitUrl = `http://localhost:${mailpitPort}`;
+const s3Url = `http://localhost:${s3Port}`;
 const s3 = { accessKeyId: "e2e-access-key", secretAccessKey: "e2e-secret-key", bucket: "e2e-feedback", region: "us-east-1" };
 const adminUrl = new URL(process.env.E2E_DATABASE_ADMIN_URL
-  ?? `postgresql://postgres:${process.env.POSTGRES_PASSWORD ?? "password"}@localhost:${process.env.POSTGRES_PORT ?? 5432}/postgres`);
+  ?? `postgresql://postgres:${process.env.POSTGRES_PASSWORD ?? "password"}@localhost:${postgresPort}/postgres`);
 const databaseName = "e2e_golden_path";
 const databaseUrl = Object.assign(new URL(adminUrl.href), { pathname: `/${databaseName}` }).href;
 const timings: StepResult[] = [];
 const children: Bun.Subprocess[] = [];
 let llm: ReturnType<typeof startMockLlm> | null = null;
+let composeStarted = false;
+let cleanupPromise: Promise<void> | null = null;
+
+function cleanup(): Promise<void> {
+  cleanupPromise ??= (async () => {
+    for (const child of children.splice(0)) {
+      try {
+        child.kill();
+      } catch {
+        // Process may already be gone.
+      }
+    }
+    if (composeStarted) {
+      composeStarted = false;
+      await Bun.$`docker compose -p ${compose.project} --profile e2e down -v --remove-orphans`
+        .cwd(root)
+        .env(compose.composeEnv)
+        .quiet()
+        .nothrow();
+    }
+  })();
+  return cleanupPromise;
+}
+
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.once(signal, () => {
+    void cleanup().finally(() => process.exit(130));
+  });
+}
 
 async function phase(name: string, run: () => Promise<void>) {
   const started = performance.now();
@@ -82,7 +121,11 @@ try {
   await mkdir(artifacts, { recursive: true });
 
   await phase("start PostgreSQL, Mailpit and S3", async () => {
-    await Bun.$`docker compose --profile e2e up -d postgres mailpit s3`.cwd(root).quiet();
+    composeStarted = true;
+    await Bun.$`docker compose -p ${compose.project} --profile e2e up -d ${compose.services}`
+      .cwd(root)
+      .env(compose.composeEnv)
+      .quiet();
     await waitFor(`${mailpitUrl}/api/v1/info`);
     for (let attempt = 0; attempt < 60; attempt++) {
       if ([200, 403].includes(await fetch(`${s3Url}/`).then((response) => response.status).catch(() => 0))) break;
@@ -199,5 +242,5 @@ try {
   console.error(`Logs: ${artifacts}`);
   process.exitCode = 1;
 } finally {
-  for (const child of children) child.kill();
+  await cleanup();
 }
