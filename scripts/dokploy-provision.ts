@@ -18,6 +18,8 @@
  * REQUIRED_INTEGRATIONS（默认 email,stripe,posthog）列出缺失即拒绝供给的集成，未列出的缺失时整组不下发。
  */
 import dotenv from "dotenv";
+import { parseSubscriptionMonthlyPoints } from "../packages/billing/src";
+import { parsePrepaidPack, selectSubscriptionTariff } from "../packages/billing/src/prepaid";
 import { readFileSync } from "node:fs";
 import {
   isCopilotModelProvider,
@@ -511,13 +513,29 @@ async function main() {
     ...(llmBaseUrl ? [`LLM_BASE_URL=${llmBaseUrl}`] : []),
     ...(llmModel ? [`LLM_MODEL=${llmModel}`] : []),
   ];
+  const prepaidPack = parsePrepaidPack(process.env.PREPAID_TEXT_CATALOG);
+  const prepaidSecret = process.env.PREPAID_STRIPE_WEBHOOK_SECRET?.trim();
+  const allowances = parseSubscriptionMonthlyPoints(process.env.SUBSCRIPTION_MONTHLY_POINTS);
+  if (allowances) {
+    const model = resolveCopilotModelSelection({ provider: copilotModelProvider, model: copilotModel, deepseekApiKey, openrouterApiKey });
+    if (!billingEnabled) throw new Error("Subscription points require Stripe billing");
+    selectSubscriptionTariff(model, prepaidPack);
+  }
+  if (prepaidPack && !allowances && (!billingEnabled || !prepaidSecret?.startsWith("whsec_"))) {
+    throw new Error("Prepaid text sales require Stripe billing and a dedicated webhook signing secret");
+  }
+  const prepaidEnvLines = [
+    ...(allowances ? [`SUBSCRIPTION_MONTHLY_POINTS=${JSON.stringify(allowances)}`] : []),
+    ...(prepaidPack ? [`PREPAID_TEXT_CATALOG=${JSON.stringify(prepaidPack)}`] : []),
+    ...(prepaidSecret ? [`PREPAID_STRIPE_WEBHOOK_SECRET=${prepaidSecret}`] : []),
+  ];
   const copilotEnvLines = [
     `COPILOT_MODEL_PROVIDER=${copilotModelProvider}`,
     ...(copilotModel ? [`COPILOT_MODEL=${copilotModel}`] : []),
-    ...(copilotModelProvider === "deepseek" && deepseekApiKey
+    ...((copilotModelProvider === "deepseek" || prepaidPack) && deepseekApiKey
       ? [`DEEPSEEK_API_KEY=${deepseekApiKey}`]
       : []),
-    ...(copilotModelProvider === "openrouter" && openrouterApiKey
+    ...((copilotModelProvider === "openrouter" || prepaidPack) && openrouterApiKey
       ? [`OPENROUTER_API_KEY=${openrouterApiKey}`]
       : []),
   ];
@@ -566,6 +584,7 @@ async function main() {
         ...emailEnvLines,
         ...feedbackEnvLines,
         ...stripeBillingEnvLines,
+        ...prepaidEnvLines,
         ...appStoreEnvLines,
         ...posthogEnvLines,
         "APP_PROCESS_NAME=api",

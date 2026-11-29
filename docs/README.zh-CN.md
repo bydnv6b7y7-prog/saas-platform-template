@@ -9,6 +9,7 @@
 | [平台边界](./platform-template.zh-CN.md) | 业务代码放在哪里、平台只经由哪些入口触达业务 |
 | [邮箱验证](./email-verification.zh-CN.md) | 注册验证码、Cloudflare Email Sending |
 | [订阅](./subscriptions.zh-CN.md) | Stripe Checkout / Portal 与权益 |
+| [多模型 token 计费设计](./token-billing-design.zh-CN.md) | 文本点卡充值、扣点和退款，厂商用量归一及月结设计 |
 | [App Store 内购](./app-store-subscriptions.zh-CN.md) | StoreKit 2：App 身份、凭据、服务器通知与验收 |
 | [原生与 Web 登录](./native-ios-auth.zh-CN.md) | Google / GitHub / Apple、iOS 原生登录 |
 | [AI 助手](./ai-assistant.zh-CN.md) | Mastra + CopilotKit 运行骨架、额度、记忆 |

@@ -6,6 +6,7 @@ import {
 import { useMemo } from "react";
 
 import { assistantSuggestions } from "@/product";
+import { assistantInputLimit } from "@/lib/assistant-usage";
 import { assistantPageContextDescription } from "@/product/assistant";
 
 import { AGENT_ID, useAssistantControl } from "./context";
@@ -16,7 +17,7 @@ export function AssistantBehavior({
   pageContext: AssistantPageContext;
 }) {
   const { usage } = useAssistantControl();
-  const exhausted = usage.daily.remaining === 0;
+  const exhausted = !!assistantInputLimit(usage);
   const suggestions = useMemo(
     () => (exhausted ? [] : assistantSuggestions(pageContext)),
     [exhausted, pageContext],

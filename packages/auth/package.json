@@ -16,6 +16,9 @@
     },
     "./app-store": {
       "default": "./src/app-store-billing.ts"
+    },
+    "./stripe-sdk": {
+      "default": "./src/stripe-sdk.ts"
     }
   },
   "scripts": {

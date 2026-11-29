@@ -22,6 +22,20 @@
       "when": 1793528817804,
       "tag": "0002_storage_and_notes",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1795922101883,
+      "tag": "0003_prepaid_text_wallet",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795930885966,
+      "tag": "0004_subscription_monthly_grants",
+      "breakpoints": true
     }
   ]
 }

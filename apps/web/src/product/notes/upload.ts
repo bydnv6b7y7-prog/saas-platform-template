@@ -2,7 +2,7 @@ import { noteAttachments } from "@northwind/product/notes";
 
 import type { useTRPCClient } from "@/utils/trpc";
 
-export type UploadFailure = "type" | "size" | "quota" | "unavailable" | "network" | "rejected";
+type UploadFailure = "type" | "size" | "quota" | "unavailable" | "network" | "rejected";
 
 export class AttachmentUploadError extends Error {
   constructor(readonly reason: UploadFailure) {

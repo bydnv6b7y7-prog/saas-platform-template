@@ -67,6 +67,7 @@ Subscribe to at least:
 - `customer.subscription.created`
 - `customer.subscription.updated`
 - `customer.subscription.deleted`
+- `invoice.paid`
 
 Save the endpoint's own signing secret as `STRIPE_WEBHOOK_SECRET`. It is not an API key, and the test and production endpoints
 each have their own secret. Signature verification and event handling are done by the official Better Auth plugin; no second webhook handler is written.
@@ -79,6 +80,18 @@ bun run dev:stripe
 ```
 
 It forwards events to `http://localhost:3000/api/auth/stripe/webhook`. During local development it must run alongside `bun run dev`.
+
+### Monthly assistant points
+
+Set `SUBSCRIPTION_MONTHLY_POINTS=800` for Pro at $20/month or $200/year. Both plans grant 800 points each service month. Select `COPILOT_MODEL_PROVIDER=deepseek` with `COPILOT_MODEL=deepseek-flash`, or `openrouter` with `openai/gpt-4o-mini`, and set the corresponding provider key. With these built-in tariffs, one million uncached input tokens cost 100 points, one million output tokens cost 400, and cache reads cost 10 points on DeepSeek or 50 on OpenRouter. Setting `PREPAID_TEXT_CATALOG` overrides the tariffs and requires the chosen assistant model in the catalog. Existing deployments can still supply a JSON object with separate monthly allowances per plan.
+
+Allow the restricted Stripe key to read invoices, invoice line items, prices and subscriptions. After deploying the database migration, reconcile existing paid subscriptions once before enabling traffic. Replaying this command also recovers missed invoices.
+
+```sh
+bun --env-file=apps/server/.env packages/auth/scripts/reconcile-subscription-credits.ts --all
+```
+
+Unused points expire on the subscription's monthly anniversary, including for annual plans. Immediate cancellation ends the grant at Stripe’s termination time. Refunding cash in the Dashboard leaves the subscription active until it is canceled. Keep existing subscribers on recognized Price IDs when rotating prices.
 
 ### Customer Portal
 

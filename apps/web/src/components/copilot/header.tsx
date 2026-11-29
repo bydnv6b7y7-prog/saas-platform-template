@@ -3,6 +3,7 @@ import {
   useCopilotChatConfiguration,
 } from "@copilotkit/react-core/v2";
 import { Link } from "@tanstack/react-router";
+import { formatPrepaidPoints } from "@northwind/billing/prepaid";
 import {
   History,
   Plus,
@@ -125,6 +126,12 @@ export const AssistantHeader = Object.assign(
               <X className="size-5" aria-hidden="true" />
             </button>
           </div>
+          {usage.monthlyAllowance && (
+            <div className="mt-2 flex items-center justify-between gap-3 text-xs" aria-live="polite">
+              <span>{formatPrepaidPoints(usage.monthlyAllowance.availableAtomic)} monthly points available</span>
+              <Link to="/account/billing" className="underline">View balance and rates</Link>
+            </div>
+          )}
           {usage.plan === "free" && (quotaLow || quotaExhausted) ? (
             <div
               aria-live="polite"

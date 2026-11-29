@@ -4,11 +4,12 @@ import {
 } from "@copilotkit/react-core/v2";
 
 import { useAssistantControl } from "./context";
+import { assistantInputLimit } from "@/lib/assistant-usage";
 
 export const AssistantInput = Object.assign(
   function AssistantInput(props: CopilotChatInputProps) {
     const { usage } = useAssistantControl();
-    const exhausted = usage?.daily.remaining === 0;
+    const exhausted = assistantInputLimit(usage);
     const blocked = exhausted && !props.isRunning;
 
     return (
@@ -20,7 +21,7 @@ export const AssistantInput = Object.assign(
           exhausted
             ? {
                 disabled: true,
-                placeholder: "Daily limit reached",
+                placeholder: exhausted,
               }
             : props.textArea
         }

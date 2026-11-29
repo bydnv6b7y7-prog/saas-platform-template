@@ -1,5 +1,6 @@
 import { registerAccountDeletionHooks } from "@northwind/auth/account-deletion";
 import { pool } from "@northwind/db";
+import { createPrepaidStore } from "@northwind/db/prepaid";
 import type { RequestContext } from "@mastra/core/request-context";
 
 import { logError, logInfo } from "../logging";
@@ -107,5 +108,14 @@ async function deleteAssistantHistory(userId: string): Promise<void> {
 }
 
 export function registerAssistantAccountCleanup(): void {
-  registerAccountDeletionHooks({ deleteConversationHistory: deleteAssistantHistory });
+  registerAccountDeletionHooks({
+    async deleteConversationHistory(userId) {
+      const results = await Promise.allSettled([
+        deleteAssistantHistory(userId),
+        createPrepaidStore(pool, false).eraseAnswers(userId),
+        createPrepaidStore(pool, true).eraseAnswers(userId),
+      ]);
+      for (const result of results) if (result.status === "rejected") throw result.reason;
+    },
+  });
 }

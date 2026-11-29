@@ -13,6 +13,10 @@ export type AccessSource = (typeof accessSources)[number];
 export const assistantUsageStatusSchema = z.object({
   plan: z.enum(assistantPlans),
   accessSource: z.enum(accessSources).default("free"),
+  monthlyAllowance: z.object({
+    availableAtomic: z.string().regex(/^\d+$/),
+    expiresAt: z.iso.datetime().nullable(),
+  }).optional(),
   /** False while no model provider key is set; the assistant says so instead of failing silently. */
   configured: z.boolean().default(true),
   limits: z.object({
@@ -44,10 +48,26 @@ export const paidPlans = {
   { id: string; label: string }
 >;
 
+const monthlyPoints = z.string().regex(/^[1-9]\d{0,8}$/);
+export const subscriptionMonthlyPointsSchema = z.strictObject({
+  [paidPlans.month.id]: monthlyPoints,
+  [paidPlans.year.id]: monthlyPoints,
+});
+
+export function parseSubscriptionMonthlyPoints(raw?: string) {
+  const value = raw?.trim();
+  if (!value) return null;
+  if (monthlyPoints.safeParse(value).success) {
+    return { [paidPlans.month.id]: value, [paidPlans.year.id]: value };
+  }
+  return subscriptionMonthlyPointsSchema.parse(JSON.parse(value));
+}
+
 export const billingCatalogSchema = z.discriminatedUnion("configured", [
   z.object({ configured: z.literal(false) }),
   z.object({
     configured: z.literal(true),
+    monthlyPoints: subscriptionMonthlyPointsSchema.optional(),
     unitAmounts: z.object({
       month: z.number().int().nonnegative(),
       year: z.number().int().nonnegative(),

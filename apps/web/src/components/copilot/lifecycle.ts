@@ -16,6 +16,7 @@ import {
   updateAssistantThreadTitle,
 } from "@/lib/assistant-threads";
 import { assistantUsageQueryKey } from "@/lib/assistant-usage";
+import { prepaidWalletQueryKey } from "@/lib/billing";
 import {
   INITIAL_ASSISTANT_RUN_STATE,
   reduceAssistantRunState,
@@ -55,8 +56,10 @@ export function useAssistantLifecycle(
 
   useEffect(() => {
     if (!isReady) return;
-    const refreshUsage = () =>
-      queryClient.invalidateQueries({ queryKey: assistantUsageQueryKey(userId) });
+    const refreshUsage = () => Promise.all([
+      queryClient.invalidateQueries({ queryKey: assistantUsageQueryKey(userId) }),
+      queryClient.invalidateQueries({ queryKey: prepaidWalletQueryKey(userId) }),
+    ]);
     const failRun = (runId: string) => {
       if (activeRunId.current !== runId) return;
       activeRunId.current = null;

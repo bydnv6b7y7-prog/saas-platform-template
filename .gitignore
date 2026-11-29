@@ -59,6 +59,7 @@ output/playwright/
 tmp
 temp
 
-# Agent skills（本地知识资产，可由 skill 工具再生；与 .claude 一样不入库）
+# Local developer skills are ignored. The assistant's product skills ship with the template.
 skills/
+!apps/server/src/product/skills/
 .template-check/

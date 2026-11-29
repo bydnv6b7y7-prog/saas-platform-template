@@ -5,6 +5,7 @@ import {
   EventType,
   compactEvents,
   type BaseEvent,
+  type RunErrorEvent,
   type RunStartedEvent,
 } from "@ag-ui/client";
 import {
@@ -17,7 +18,9 @@ import {
 } from "@copilotkit/runtime/v2";
 import { Observable, ReplaySubject } from "rxjs";
 
+import { subscriptionAssistantContext } from "./request-context";
 import { logError } from "../logging";
+import { FAILED_RUN_MESSAGE, isCancelledRun, publicRunFailure } from "./run-lifecycle";
 import {
   type DeleteAgentThreadHistoryResult,
   PostgresAgentRunStore,
@@ -32,7 +35,11 @@ const DEFAULT_HEARTBEAT_MS = 1_000;
 const DEFAULT_CONNECT_POLL_MS = 250;
 const INTERRUPTED_RUN_MESSAGE =
   "The previous assistant response was interrupted before it completed.";
-const FAILED_RUN_MESSAGE = "The assistant run did not complete.";
+const PUBLIC_INCOMPLETE_MESSAGES = new Set([
+  INTERRUPTED_RUN_MESSAGE,
+  FAILED_RUN_MESSAGE,
+  "Run ended without emitting a terminal event",
+]);
 const INTERNAL_AGENT_EVENT_TYPES = new Set<string>([
   // AG-UI 1.0 removed the THINKING_* events; runs stored before the upgrade still contain them.
   "THINKING_START",
@@ -52,6 +59,21 @@ const INTERNAL_AGENT_EVENT_TYPES = new Set<string>([
 /** Internal model reasoning is neither sent to clients nor stored as chat history. */
 export function isClientVisibleAgentEvent(event: BaseEvent): boolean {
   return !INTERNAL_AGENT_EVENT_TYPES.has(event.type);
+}
+
+// Older runs may contain a provider diagnostic or rawEvent from before redaction.
+function publicStoredEvent(event: BaseEvent): BaseEvent {
+  if (event.type !== EventType.RUN_ERROR) return event;
+  const { code, message } = event as RunErrorEvent;
+  if (code === "INCOMPLETE_STREAM") {
+    const failure: RunErrorEvent = {
+      type: EventType.RUN_ERROR,
+      code: "INCOMPLETE_STREAM",
+      message: PUBLIC_INCOMPLETE_MESSAGES.has(message) ? message : FAILED_RUN_MESSAGE,
+    };
+    return failure;
+  }
+  return publicRunFailure();
 }
 
 type FinalStatus = Exclude<AgentRunStatus, "running" | "finalizing">;
@@ -100,11 +122,10 @@ function historicMessageIds(events: readonly StoredAgentEvent[]): Set<string> {
   return ids;
 }
 
-function statusAfter(events: readonly BaseEvent[], stopped: boolean): FinalStatus {
-  if (stopped) return "stopped";
-  return events.some((event) => event.type === EventType.RUN_ERROR)
-    ? "failed"
-    : "completed";
+function statusAfter(events: readonly BaseEvent[], stopRequested = false): FinalStatus {
+  if (events.some((event) => event.type === EventType.RUN_ERROR)) return "failed";
+  if (stopRequested || events.some(isCancelledRun)) return "stopped";
+  return events.some((event) => event.type === EventType.RUN_FINISHED) ? "completed" : "interrupted";
 }
 
 /**
@@ -182,10 +203,10 @@ export class PostgresAgentRunner extends AgentRunner {
         const historic = await this.store.loadThreadEvents(request.threadId);
         let cursor = historic.at(-1)?.id;
 
-        const visibleHistory = historic.filter((row) =>
-          isClientVisibleAgentEvent(row.event),
-        );
-        for (const event of compactEvents(visibleHistory.map((row) => row.event))) {
+        const visibleHistory = historic
+          .filter((row) => isClientVisibleAgentEvent(row.event))
+          .map((row) => publicStoredEvent(row.event));
+        for (const event of compactEvents(visibleHistory)) {
           if (cancelled) return;
           subscriber.next(event);
         }
@@ -194,7 +215,7 @@ export class PostgresAgentRunner extends AgentRunner {
           for (const row of rows) {
             cursor = row.id;
             if (!isClientVisibleAgentEvent(row.event)) continue;
-            subscriber.next(row.event);
+            subscriber.next(publicStoredEvent(row.event));
           }
         };
 
@@ -240,7 +261,10 @@ export class PostgresAgentRunner extends AgentRunner {
     threadId: string,
     toolCallId: string,
   ): Promise<boolean> {
-    const events = await this.store.loadThreadEvents(threadId);
+    return this.isPendingPageTool(await this.store.loadThreadEvents(threadId), toolCallId);
+  }
+
+  private isPendingPageTool(events: readonly StoredAgentEvent[], toolCallId: string): boolean {
     let pending = false;
 
     for (const { event } of events) {
@@ -329,8 +353,6 @@ export class PostgresAgentRunner extends AgentRunner {
     subject: ReplaySubject<BaseEvent>,
   ): Promise<void> {
     await this.finalizeExpiredRun(request.threadId);
-    const previousEvents = await this.store.loadThreadEvents(request.threadId);
-    const previousMessageIds = historicMessageIds(previousEvents);
     const ownerToken = randomUUID();
     const record = await this.store.startRun({
       threadId: request.threadId,
@@ -415,6 +437,17 @@ export class PostgresAgentRunner extends AgentRunner {
 
       let runError: unknown;
       try {
+        // Read history under the thread lease. Re-posting a previous input with a new
+        // run ID must not start a paid model call, including historical frontend results.
+        const previousEvents = await this.store.loadThreadEvents(request.threadId);
+        const previousMessageIds = historicMessageIds(previousEvents);
+        if (subscriptionAssistantContext.getStore()) {
+          const last = request.input.messages?.at(-1);
+          if (!last || previousMessageIds.has(last.id) ||
+              !(last.role === "user" || (last.role === "tool" && this.isPendingPageTool(previousEvents, last.toolCallId)))) {
+            throw new Error("A fresh user message or pending tool result is required.");
+          }
+        }
         await request.agent.runAgent(request.input, {
           onEvent: ({ event }) => {
             let processed = event;
@@ -527,10 +560,8 @@ export class PostgresAgentRunner extends AgentRunner {
     try {
       const stored = await this.store.loadRunEvents(claimed.id);
       const events = stored.map((row) => row.event);
-      const hadFinished = events.some(
-        (event) => event.type === EventType.RUN_FINISHED,
-      );
-      const hadError = events.some((event) => event.type === EventType.RUN_ERROR);
+      // The recovery finalizer adds a synthetic error to unterminated runs.
+      const status = statusAfter(events);
       let sequence = (stored.at(-1)?.sequence ?? -1) + 1;
       for (const event of finalizeRunEvents(events, {
         interruptionMessage: INTERRUPTED_RUN_MESSAGE,
@@ -547,7 +578,7 @@ export class PostgresAgentRunner extends AgentRunner {
         runRecordId: claimed.id,
         ownerToken: claimed.ownerToken,
         expectedStatus: "finalizing",
-        status: hadFinished ? "completed" : hadError ? "failed" : "interrupted",
+        status,
       });
       if (!finished) throw new Error("Expired AG-UI run ownership was lost.");
     } catch (error) {

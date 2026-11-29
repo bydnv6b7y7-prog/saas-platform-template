@@ -94,7 +94,13 @@ describe("UserScopedAgentRunner", () => {
     expect(supportsLocalThreadEndpoints(runner)).toBe(false);
   });
 
-  it("restores a reserved quota exactly once when AG-UI reports a failed run", async () => {
+  const finished = { type: EventType.RUN_FINISHED };
+  it.each([
+    { result: "failed", event: { type: EventType.RUN_ERROR }, refundsExpected: 1 },
+    { result: "cancelled", event: { ...finished, outcome: { type: "cancelled" } }, refundsExpected: 1 },
+    { result: "success", event: { ...finished, outcome: { type: "success" } }, refundsExpected: 0 },
+    { result: "legacy finish", event: finished, refundsExpected: 0 },
+  ])("applies quota once for an AG-UI $result result", async ({ event, refundsExpected }) => {
     let seenRequest: RunRequest | null = null;
     let refunds = 0;
     const delegate = {
@@ -109,7 +115,7 @@ describe("UserScopedAgentRunner", () => {
         _input: unknown,
         subscriber: { onEvent: (input: unknown) => void },
       ) => {
-        subscriber.onEvent({ event: { type: EventType.RUN_ERROR } });
+        subscriber.onEvent({ event });
       },
       abortRun: () => undefined,
     } as unknown as RunRequest["agent"];
@@ -133,10 +139,10 @@ describe("UserScopedAgentRunner", () => {
       onEvent: () => undefined,
     });
 
-    expect(refunds).toBe(1);
+    expect(refunds).toBe(refundsExpected);
   });
 
-  it("restores a reserved quota when the user cancels a run", async () => {
+  it("refunds an explicit stop followed by a cancelled outcome only once", async () => {
     let seenRequest: RunRequest | null = null;
     let refunds = 0;
     const delegate = {
@@ -149,7 +155,9 @@ describe("UserScopedAgentRunner", () => {
       ...runRequest,
       agent: {
         agentId: "test-agent",
-        runAgent: async () => undefined,
+        runAgent: async (_input: unknown, subscriber: { onEvent: (input: unknown) => void }) => {
+          subscriber.onEvent({ event: { type: EventType.RUN_FINISHED, outcome: { type: "cancelled" } } });
+        },
         abortRun: () => undefined,
       },
     } as unknown as RunRequest;

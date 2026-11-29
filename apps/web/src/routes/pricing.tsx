@@ -85,6 +85,7 @@ function PricingPage() {
 
   const configuredCatalog = catalog.data?.configured ? catalog.data : null;
   const selectedUnitAmount = configuredCatalog?.unitAmounts[selectedInterval];
+  const monthlyPoints = configuredCatalog?.monthlyPoints?.[paidPlans[selectedInterval].id];
   const annualComparison = configuredCatalog
     ? annualBillingComparison(
         configuredCatalog.unitAmounts.month,
@@ -299,6 +300,12 @@ function PricingPage() {
                       : `${formatUsdAmount(selectedUnitAmount)} billed monthly`
                     : "Price unavailable"}
                 </p>
+                {monthlyPoints && (
+                  <p className="mt-3 text-sm">
+                    Includes {Number(monthlyPoints).toLocaleString("en-US")} assistant points each subscription month.
+                    Unused points expire at the next monthly renewal of your allowance.
+                  </p>
+                )}
                 <FeatureList features={proFeatures} />
               </div>
 

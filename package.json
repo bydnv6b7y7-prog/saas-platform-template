@@ -44,7 +44,7 @@
     "dev:web": "turbo run dev -F web",
     "dev:server": "turbo run dev -F server",
     "dev:kill": "bun run scripts/kill-dev-ports.ts",
-    "dev:stripe": "stripe listen --events checkout.session.completed,customer.subscription.created,customer.subscription.updated,customer.subscription.deleted --forward-to http://localhost:3000/api/auth/stripe/webhook",
+    "dev:stripe": "stripe listen --events checkout.session.completed,customer.subscription.created,customer.subscription.updated,customer.subscription.deleted,invoice.paid --forward-to http://localhost:3000/api/auth/stripe/webhook",
     "admin:lookup": "cd apps/server && bun run admin:lookup",
     "admin:app-store": "cd apps/server && bun run admin:app-store",
     "db:push": "turbo run db:push -F @northwind/db",

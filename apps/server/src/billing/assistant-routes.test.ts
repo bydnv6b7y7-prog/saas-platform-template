@@ -11,6 +11,23 @@ const limits = {
 };
 
 describe("assistant usage route", () => {
+  test("exposes the signed-in user's monthly balance alongside daily limits", async () => {
+    const access = assistantAccessForPlan("pro", limits);
+    const allowance = { availableAtomic: "0", expiresAt: "2028-02-29T10:30:00.000Z" };
+    const app = createAssistantUsageApp({
+      getSession: async () => ({ user: { id: "subscriber" } }),
+      getAccess: async () => access,
+      getUsage: async () => ({ ...access, daily: { used: 0, remaining: 100, resetAt: "2028-02-01T00:00:00.000Z" } }),
+      getAllowance: async (id) => {
+        expect(id).toBe("subscriber");
+        return allowance;
+      },
+    });
+    const response = await app.request("/api/assistant/usage");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ monthlyAllowance: allowance, daily: { remaining: 100 } });
+  });
+
   test("requires an authenticated account", async () => {
     const app = createAssistantUsageApp({ getSession: async () => null });
 

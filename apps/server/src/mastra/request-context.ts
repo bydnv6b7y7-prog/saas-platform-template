@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { PrepaidQuote } from "@northwind/billing/prepaid";
 import {
   MASTRA_RESOURCE_ID_KEY,
   RequestContext,
@@ -17,11 +19,9 @@ export type AssistantRequestContextValues = z.infer<
 export type AssistantRequestContext =
   RequestContext<AssistantRequestContextValues>;
 
-export function assistantRequestStartedAt(
-  requestContext: AssistantRequestContext,
-): Date {
-  return new Date(requestContext.get("requestStartedAt"));
-}
+export type SubscriptionAssistantContext = { userId: string; executionId: string; quote: PrepaidQuote };
+export const subscriptionAssistantMeterKey = "subscriptionAssistantMeter";
+export const subscriptionAssistantContext = new AsyncLocalStorage<SubscriptionAssistantContext>();
 
 export function createUserRequestContext(
   userId: string,
@@ -29,6 +29,8 @@ export function createUserRequestContext(
 ): AssistantRequestContext {
   const requestContext = new RequestContext<AssistantRequestContextValues>();
   requestContext.setRaw(MASTRA_RESOURCE_ID_KEY, userId);
+  const meter = subscriptionAssistantContext.getStore();
+  if (meter) requestContext.setRaw(subscriptionAssistantMeterKey, meter);
   requestContext.set("requestStartedAt", now.toISOString());
   const requestId = getRequestId();
   if (requestId) requestContext.set("requestId", requestId);

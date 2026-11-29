@@ -22,7 +22,13 @@ export function assistantUsageQueryOptions(userId: string) {
       return assistantUsageStatusSchema.parse(await response.json());
     },
     staleTime: 30_000,
+    refetchInterval: (query) => query.state.data?.monthlyAllowance ? 30_000 : false,
   });
+}
+
+export function assistantInputLimit(usage: AssistantUsageStatus): string | null {
+  if (usage.monthlyAllowance?.availableAtomic === "0") return "No monthly points available";
+  return usage.daily.remaining === 0 ? "Daily limit reached" : null;
 }
 
 export function assistantQuotaMessage(usage: AssistantUsageStatus): string {

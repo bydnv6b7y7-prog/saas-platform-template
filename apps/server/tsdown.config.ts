@@ -16,6 +16,7 @@ const workers = Object.fromEntries(
 export default defineConfig({
   entry: { index: "./src/index.ts", ...workers },
   format: "esm",
+  loader: { ".md": "text" },
   outDir: "./dist",
   clean: true,
   deps: {
