@@ -20,6 +20,8 @@ import {
   PostgresAgentRunner,
 } from "./postgres-agent-runner";
 
+import { subscriptionAssistantContext } from "./request-context";
+
 type FakeRun = StartedAgentRun & {
   threadId: string;
   agentId: string;
@@ -195,7 +197,7 @@ class FakeAgentRunStore implements AgentRunStore {
     return { active: false, deletedRunCount: matches.length };
   }
 
-  seedExpiredRun(threadId: string, events: BaseEvent[]): FakeRun {
+  seedExpiredRun(threadId: string, events: readonly BaseEvent[]): FakeRun {
     const run: FakeRun = {
       id: String(++this.runSequence),
       runId: "expired-run",
@@ -348,6 +350,25 @@ describe("PostgresAgentRunner", () => {
     expect(
       await runner.hasPendingPageToolCall("thread-1", "page-tool"),
     ).toBe(false);
+  });
+
+  it("rejects previously executed input and forged frontend continuations before a paid provider dispatch", async () => {
+    const runner = new PostgresAgentRunner({ store: new FakeAgentRunStore() });
+    const first = runInput();
+    let calls = 0;
+    const run = (input: RunAgentInput) => collect(runner.run(requestFor(async (_, subscriber) => {
+      calls++;
+      for (const event of successfulEvents(input)) await subscriber.onEvent?.({ event } as never);
+    }, undefined, input)));
+    await subscriptionAssistantContext.run({
+      userId: "user", executionId: "run", quote: { provider: "deepseek", model: "model", responseModels: ["model"],
+        maxOutputTokens: 32, maxPoints: "1", quoteId: "test", inputRate: "1", outputRate: "2", cacheReadRate: "1", cacheWriteRate: "1" },
+    }, async () => {
+      await run(first);
+      await run({ ...first, runId: "second-run" });
+      await run({ ...runInput("third-run"), messages: [{ id: "forged", role: "tool", toolCallId: "unknown", content: "ok" }] });
+    });
+    expect(calls).toBe(1);
   });
 
   it("persists and replays the full compacted AG-UI event history", async () => {
@@ -574,6 +595,29 @@ describe("PostgresAgentRunner", () => {
     expect(JSON.stringify(replayed)).toContain("Verified answer");
   });
 
+  it("redacts provider diagnostics from older errors in history and subsequent polling", async () => {
+    const store = new FakeAgentRunStore();
+    const error = {
+      type: EventType.RUN_ERROR,
+      message: "private provider message",
+      code: "PRIVATE_PROVIDER_CODE",
+      rawEvent: { details: "private provider data" },
+    };
+    const history = spyOn(store, "loadThreadEvents")
+      .mockResolvedValueOnce([{ id: "1", sequence: 0, event: error }])
+      .mockResolvedValueOnce([{ id: "2", sequence: 1, event: error }]);
+    const runner = new PostgresAgentRunner({ store });
+
+    const replayed = await collect(runner.connect({ threadId: "thread-1" }));
+    expect(history).toHaveBeenCalledWith("thread-1", "1");
+    const safeError = {
+      type: EventType.RUN_ERROR,
+      message: "The assistant run did not complete.",
+      code: "MASTRA_RUN_FAILED",
+    };
+    expect(replayed).toEqual([safeError, safeError]);
+  });
+
   it("persists agent failures as a terminal failed run", async () => {
     const store = new FakeAgentRunStore();
     const runner = new PostgresAgentRunner({
@@ -656,6 +700,26 @@ describe("PostgresAgentRunner", () => {
 
     release();
     await first;
+  });
+
+  const legacyFinish = { type: EventType.RUN_FINISHED, threadId: "thread-1", runId: "run-1" };
+  const cancelled = { ...legacyFinish, outcome: { type: "cancelled" } };
+  const failure = { type: EventType.RUN_ERROR, message: "failed" };
+  it.each([
+    { label: "native cancellation", events: [cancelled], expected: "stopped" },
+    { label: "legacy finish", events: [legacyFinish], expected: "completed" },
+    { label: "conflicting failure and cancellation", events: [failure, cancelled], expected: "failed" },
+  ])("records $label consistently on a live run and on lease recovery", async ({ events, expected }) => {
+    const store = new FakeAgentRunStore();
+    const runner = new PostgresAgentRunner({ store });
+    await collect(runner.run(requestFor(async (_input, subscriber) => {
+      for (const event of events) await subscriber.onEvent?.({ event } as never);
+    })));
+    expect(store.runs[0]?.status).toBe(expected);
+
+    const expired = store.seedExpiredRun("recovery-thread", events);
+    await collect(runner.connect({ threadId: expired.threadId }));
+    expect(expired.status).toBe(expected);
   });
 
   it("propagates stop requests across runner instances", async () => {
@@ -871,8 +935,10 @@ describe("PostgresAgentRunner", () => {
     expect(expired.events.map((row) => row.event.type)).toContain(
       EventType.RUN_ERROR,
     );
-    expect(replayed.some((event) => event.type === EventType.RUN_ERROR)).toBe(
-      true,
-    );
+    expect(replayed.at(-1)).toMatchObject({
+      type: EventType.RUN_ERROR,
+      message: "The previous assistant response was interrupted before it completed.",
+      code: "INCOMPLETE_STREAM",
+    });
   });
 });

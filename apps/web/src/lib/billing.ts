@@ -11,6 +11,7 @@ import { getAbsoluteAppURL } from "./app-url";
 import { getApiBaseURL } from "./api-url";
 
 const billingCatalogQueryKey = ["billing", "catalog"] as const;
+export const prepaidWalletQueryKey = (userId: string) => ["prepaid", userId] as const;
 
 export function billingCatalogQueryOptions() {
   return queryOptions({

@@ -14,6 +14,7 @@ import {
   type AssistantAccess,
   type AssistantPrincipal,
 } from "../billing/assistant-access";
+import { checkSubscriptionRun } from "../billing/subscription-assistant";
 import { captureRequestError } from "../logging";
 import { agUiAgentRunner } from "./agent-runner";
 import { ASSISTANT_AGENT_ID } from "@northwind/product/assistant-contracts";
@@ -21,11 +22,8 @@ import { ASSISTANT_AGENT_ID } from "@northwind/product/assistant-contracts";
 import { COPILOT_RUNTIME_PATH } from "./constants";
 import { mastra } from "./index";
 import { getCopilotModelStatus } from "./model";
-import { createUserRequestContext } from "./request-context";
-import {
-  attachMastraRunLifecycle,
-  bindMastraRunAbortSignal,
-} from "./run-lifecycle";
+import { createUserRequestContext, subscriptionAssistantContext } from "./request-context";
+import { redactMastraRunErrors } from "./run-lifecycle";
 import {
   assistantRunQuotaContext,
   copilotUserContext,
@@ -35,7 +33,7 @@ import {
 import { BRAND_NAME } from "@northwind/env/brand";
 
 type LocalMastraAgentConfig = ConstructorParameters<typeof MastraAgent>[0];
-type RuntimeAgents = ConstructorParameters<typeof CopilotRuntime>[0]["agents"];
+type RuntimeAgent = Parameters<UserScopedAgentRunner["run"]>[0]["agent"];
 type CopilotRuntimeEnv = {
   Variables: {
     assistantAccess: AssistantAccess;
@@ -49,6 +47,7 @@ type CopilotRuntimeDependencies = {
   getModelStatus: typeof getCopilotModelStatus;
   reserveRun: typeof reserveAssistantRun;
   releaseRun: typeof releaseAssistantRun;
+  checkSubscriptionRun?: typeof checkSubscriptionRun;
   isPageToolContinuation: (
     request: Request,
     userId: string,
@@ -71,7 +70,7 @@ function fail(
   return Response.json({ error: code, message, ...details }, { status });
 }
 
-const agentsForRequest = async (_input: { request: Request }) => {
+function agentsForRequest() {
   const userId = copilotUserContext.getStore();
   if (!userId) throw fail(401, "unauthorized", "Sign in to use the App Store assistant.");
 
@@ -79,19 +78,13 @@ const agentsForRequest = async (_input: { request: Request }) => {
 
   const modelStatus = getCopilotModelStatus();
 
-  const localAgent = mastra.getAgent(ASSISTANT_AGENT_ID);
   const agent = new MastraAgent({
-    // @ag-ui/mastra carries the same exact Mastra version through a Zod v3
-    // peer graph, so Bun emits a second private-type identity. The runtime
-    // objects are API-identical; keep the cast isolated at this adapter edge.
-    agent: bindMastraRunAbortSignal(
-      localAgent,
-      requestContext,
-    ) as unknown as LocalMastraAgentConfig["agent"],
+    agent: mastra.getAgent(ASSISTANT_AGENT_ID),
     agentId: ASSISTANT_AGENT_ID,
     resourceId: userId,
-    requestContext:
-      requestContext as unknown as LocalMastraAgentConfig["requestContext"],
+    // The browser supplies page context. The server owns the assistant's instructions.
+    runGuidance: false,
+    requestContext: requestContext as LocalMastraAgentConfig["requestContext"],
     tracingOptions: {
       metadata: {
         transport: "copilotkit-ag-ui",
@@ -102,9 +95,10 @@ const agentsForRequest = async (_input: { request: Request }) => {
   });
 
   return {
-    [ASSISTANT_AGENT_ID]: attachMastraRunLifecycle(agent, requestContext),
+    // Bun's AG-UI peer instances declare separate private AbstractAgent fields.
+    [ASSISTANT_AGENT_ID]: agent.use(redactMastraRunErrors) as unknown as RuntimeAgent,
   };
-};
+}
 
 async function isPageToolContinuation(
   request: Request,
@@ -126,9 +120,7 @@ async function isPageToolContinuation(
 }
 
 const runtime = new CopilotRuntime({
-  // CopilotKit 1.69 pins AG-UI 0.0.57 while @ag-ui/mastra 1.1.2 uses the
-  // backwards-compatible 0.0.58 AbstractAgent. Keep that identity cast here.
-  agents: agentsForRequest as unknown as RuntimeAgents,
+  agents: agentsForRequest,
   forwardHeaders: {
     deny: ["authorization", "cookie"],
     denyPrefixes: ["x-"],
@@ -150,7 +142,20 @@ const defaultDependencies: CopilotRuntimeDependencies = {
   reserveRun: reserveAssistantRun,
   releaseRun: releaseAssistantRun,
   isPageToolContinuation,
+  checkSubscriptionRun,
 };
+
+// The SDK dispatches by URL suffix and also exposes provider-backed suggestions. Only
+// canonical routes used by this application may reach it or the run middleware.
+function publicCopilotRoute(request: Request): boolean {
+  const path = new URL(request.url).pathname;
+  if (request.method === "GET") return path === `${COPILOT_RUNTIME_PATH}/info`;
+  if (request.method !== "POST") return false;
+  const agentPath = `${COPILOT_RUNTIME_PATH}/agent/${ASSISTANT_AGENT_ID}/`;
+  if (!path.startsWith(agentPath)) return false;
+  const operation = path.slice(agentPath.length);
+  return operation === "run" || operation === "connect" || /^stop\/[A-Za-z0-9._~-]+$/.test(operation);
+}
 
 export function createCopilotRuntimeApp(
   dependencies: CopilotRuntimeDependencies = defaultDependencies,
@@ -158,7 +163,8 @@ export function createCopilotRuntimeApp(
 ) {
   const app = new Hono<CopilotRuntimeEnv>();
   app.use(`${COPILOT_RUNTIME_PATH}/*`, async (c, next) => {
-    if (c.req.method === "OPTIONS") return next();
+    if (c.req.method === "OPTIONS") return c.body(null, 204);
+    if (!publicCopilotRoute(c.req.raw)) return c.notFound();
 
     let principal: AssistantPrincipal | null;
     try {
@@ -188,6 +194,20 @@ export function createCopilotRuntimeApp(
     c.set("assistantUserId", userId);
     c.set("assistantAccess", assistantAccess);
     return copilotUserContext.run(userId, next);
+  });
+  app.use(`${COPILOT_RUNTIME_PATH}/agent/:agentId/run`, async (c, next) => {
+    let meter: Awaited<ReturnType<typeof checkSubscriptionRun>>;
+    try {
+      meter = await (dependencies.checkSubscriptionRun ?? checkSubscriptionRun)(
+        c.req.raw, c.get("assistantUserId"), c.get("assistantAccess"),
+      );
+    } catch (error) {
+      captureRequestError(error, { operation: "subscription_assistant_access" });
+      return fail(503, "billing_unavailable", "Subscription points could not be verified.");
+    }
+    if (meter instanceof Response) return meter;
+    if (!meter) return next();
+    return subscriptionAssistantContext.run(meter, next);
   });
   app.use(
     `${COPILOT_RUNTIME_PATH}/agent/:agentId/run`,

@@ -22,7 +22,7 @@
 | 位置 | 内容 | 平台经由的入口（契约） |
 | --- | --- | --- |
 | `packages/product` | 业务 schema、tRPC 路由、业务 env（`productEnv`）、助手工具契约、e2e 步骤（`e2e.ts`） | `router.ts`（组合 `appRouter`）、`assistant-contracts.ts`（`ASSISTANT_AGENT_ID`、`ASSISTANT_PAGE_TOOL_NAMES`、`AssistantPageContext`）；`db:post-migrate` 脚本 |
-| `apps/server/src/product` | 采集、CLI、worker、App Store Agent 的工具/技能/指令 | `index.ts`：`assistantAgents`、`serverProduct`（服务名、就绪表、状态、指标、后台 worker） |
+| `apps/server/src/product` | 业务 CLI、worker、助手工具、指令及随应用打包的 `SKILL.md` 文件 | `index.ts`：`assistantAgents`、`serverProduct`（服务名、就绪表、状态、指标、后台 worker） |
 | `apps/web/src/product` | 榜单/市场/Finding 组件、App SEO、站点地图、助手页面上下文与工具渲染 | `index.ts`（导航、首页、Admin 页签与设置、页脚、SEO、定价文案、登录页文案、站点地图）、`assistant/index.tsx`（页面上下文 hook、页面工具、渲染器、欢迎卡片） |
 | `apps/web/src/routes/**/(product)/` | 业务页面与法律页（每个产品的隐私/条款不同） | 需登录页面放 `routes/_auth/(product)/`，管理页放 `routes/admin/(product)/`，以继承父布局守卫 |
 

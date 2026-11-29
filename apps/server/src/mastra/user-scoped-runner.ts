@@ -6,6 +6,7 @@ import { AgentRunner } from "@copilotkit/runtime/v2";
 import { catchError, from, mergeMap, throwError } from "rxjs";
 
 import { logError } from "../logging";
+import { isCancelledRun } from "./run-lifecycle";
 
 export const copilotUserContext = new AsyncLocalStorage<string>();
 export const assistantRunQuotaContext = new AsyncLocalStorage<{
@@ -52,22 +53,17 @@ function refundableAgent(agent: RunnerAgent, refund: () => Promise<void>) {
       if (property !== "runAgent") return value.bind(target);
 
       return async (...args: unknown[]) => {
-        let failed = false;
-        const subscriber = args[1] as
-          | {
-              onEvent?: (input: { event?: { type?: string } }) => unknown;
+        let shouldRefund = false;
+        const subscriber = args[1] as Parameters<RunnerAgent["runAgent"]>[1];
+        const wrappedSubscriber: NonNullable<typeof subscriber> = {
+          ...subscriber,
+          onEvent(input) {
+            if (input.event.type === EventType.RUN_ERROR || isCancelledRun(input.event)) {
+              shouldRefund = true;
             }
-          | undefined;
-        const originalOnEvent = subscriber?.onEvent;
-        const wrappedSubscriber = subscriber
-          ? {
-              ...subscriber,
-              onEvent: (input: { event?: { type?: string } }) => {
-                if (input.event?.type === EventType.RUN_ERROR) failed = true;
-                return originalOnEvent?.(input);
-              },
-            }
-          : subscriber;
+            return subscriber?.onEvent?.(input);
+          },
+        };
 
         try {
           return await Reflect.apply(value, target, [
@@ -76,10 +72,10 @@ function refundableAgent(agent: RunnerAgent, refund: () => Promise<void>) {
             ...args.slice(2),
           ]);
         } catch (error) {
-          failed = true;
+          shouldRefund = true;
           throw error;
         } finally {
-          if (failed || aborted) await refundOnce();
+          if (shouldRefund || aborted) await refundOnce();
         }
       };
     },

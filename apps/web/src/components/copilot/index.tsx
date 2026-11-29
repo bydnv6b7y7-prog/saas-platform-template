@@ -4,6 +4,7 @@ import "@copilotkit/react-core/v2/styles.css";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   useCallback,
+  useMemo,
   useState,
 } from "react";
 
@@ -35,15 +36,19 @@ export function AssistantCopilot({
       queryKey: assistantUsageQueryKey(userId),
     });
     setError(
-      `${assistantName} could not complete this request. ${assistantFailureReassurance}`,
+      usage.monthlyAllowance
+        ? `${assistantName} could not complete this request. You can check completed model calls in Billing.`
+        : `${assistantName} could not complete this request. ${assistantFailureReassurance}`,
     );
-  }, [queryClient, userId]);
+  }, [queryClient, userId, usage.monthlyAllowance]);
   const clearError = useCallback(() => setError(null), []);
+  const headers = useMemo(() => ({ "X-Prepaid-Account": encodeURIComponent(userId) }), [userId]);
 
   return (
     <CopilotKit
       runtimeUrl={COPILOT_RUNTIME_URL}
       credentials="include"
+      headers={headers}
       useSingleEndpoint={false}
       enableInspector={false}
       showDevConsole={false}

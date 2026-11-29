@@ -29,7 +29,18 @@ async function ask(page: Page, message: string) {
 
 export const productE2E: ProductE2E = {
   modelRules: [
-    { when: /latest notes/i, tool: "listNotes", arguments: { limit: 5 } },
+    {
+      when: /latest notes/i,
+      systemIncludes: "<name>notes-workflow</name>",
+      tool: "skill",
+      arguments: { name: "notes-workflow" },
+    },
+    {
+      when: /latest notes/i,
+      afterTool: { name: "skill", resultIncludes: ["## Prepare a draft", "listNotes", "createNote"] },
+      tool: "listNotes",
+      arguments: { limit: 5 },
+    },
     { when: /draft a note/i, tool: "createNote", arguments: DRAFT },
   ],
   pages: ["/notes"],
@@ -87,13 +98,15 @@ export const productE2E: ProductE2E = {
       },
     },
     {
-      name: "assistant reads notes with a tool and shows them as a card",
+      name: "assistant loads the notes skill, reads notes and shows them as a card",
       run: async ({ page, modelToolCalls }) => {
         await page.goto("/notes");
+        const before = modelToolCalls().length;
         await ask(page, "What are my latest notes?");
         const card = page.getByRole("region", { name: "Your notes" });
         await card.getByText("E2E note 2", { exact: true }).waitFor({ timeout: 45_000 });
-        if (!modelToolCalls().some((call) => call.tool === "listNotes")) throw new Error("the card appeared without a listNotes call");
+        const tools = modelToolCalls().slice(before).map((call) => call.tool);
+        if (tools.join(",") !== "skill,listNotes") throw new Error(`expected skill then listNotes, got ${tools.join(", ")}`);
       },
     },
     {

@@ -23,6 +23,9 @@
     "./schema/usage": {
       "default": "./src/schema/usage.ts"
     },
+    "./prepaid": {
+      "default": "./src/prepaid.ts"
+    },
     "./testing": {
       "default": "./src/testing.ts"
     }

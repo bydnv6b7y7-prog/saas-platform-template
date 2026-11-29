@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { chromium, type Page } from "playwright";
 
+import { verifyPrepaidWalletUi } from "./prepaid-wallet-ui";
 import type { MockModelRule } from "./mock-llm";
 
 /** What product e2e steps get (packages/product/e2e.ts). */
@@ -114,6 +115,8 @@ export async function runGoldenPath(config: GoldenPathConfig): Promise<StepResul
   for (const productStep of config.product.steps) {
     await step(productStep.name, () => productStep.run({ ...config, page }), failed() ? "earlier step failed" : undefined);
   }
+
+  await step("prepaid text wallet shows a purchase, usage and refund from API receipts", () => verifyPrepaidWalletUi(page), failed() ? "earlier step failed" : undefined);
 
   await step("signed-in pages have no serious accessibility violations", async () => {
     const axe = readFileSync(new URL("../../node_modules/axe-core/axe.min.js", import.meta.url), "utf8");

@@ -8,6 +8,7 @@ import {
   stripeBilling,
 } from "@northwind/auth";
 import { checkDb, closeDb, rawQuery } from "@northwind/db";
+import { PREPAID_WALLET_TABLES } from "@northwind/db/prepaid";
 import { env } from "@northwind/env/server";
 import { trpcServer } from "@hono/trpc-server";
 import { Hono } from "hono";
@@ -21,6 +22,10 @@ import { appClientApp } from "./app-client/routes";
 import { startStorageCleanup } from "./storage-cleanup";
 import { objectStorage } from "@northwind/api/object-storage";
 import { billingApp } from "./billing/routes";
+import { prepaidPaymentsApp } from "./billing/prepaid-payments";
+import { getSubscriptionAssistantQuote } from "./billing/prepaid-config";
+import { prepaidTextApp } from "./billing/prepaid-text";
+import { prepaidStatusApp, startPrepaidRecovery } from "./billing/prepaid-status";
 import { assistantUsageApp } from "./billing/assistant-routes";
 import { serverProduct } from "./product";
 import {
@@ -96,7 +101,7 @@ app.use(
   cors({
     origin: env.CORS_ORIGIN,
     allowMethods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allowHeaders: ["Content-Type", "Authorization", "X-Request-Id"],
+    allowHeaders: ["Content-Type", "Authorization", "X-Request-Id", "X-Prepaid-Account"],
     exposeHeaders: ["X-Request-Id", "X-Retry-After", "Retry-After"],
     credentials: true,
   }),
@@ -109,6 +114,9 @@ app.get("/api/auth/providers", (c) => {
 
 app.on(["POST", "GET"], "/api/auth/*", (c) => auth.handler(c.req.raw));
 app.route("/", billingApp);
+app.route("/", prepaidPaymentsApp);
+app.route("/", prepaidStatusApp);
+app.route("/", prepaidTextApp);
 app.route("/", appClientApp);
 
 app.route("/", assistantUsageApp);
@@ -169,7 +177,8 @@ app.get("/readyz", async (c) => {
          to_regclass('mastra.mastra_threads') IS NOT NULL
          AND to_regclass('mastra.ag_ui_runs') IS NOT NULL
          AND to_regclass('mastra.ag_ui_events') IS NOT NULL AS mastra_ready`,
-    [[...serverProduct.readinessTables]],
+    [[...serverProduct.readinessTables, ...(env.SUBSCRIPTION_MONTHLY_POINTS || env.PREPAID_TEXT_CATALOG
+      ? PREPAID_WALLET_TABLES.map((table) => "public." + table) : [])]],
   ).catch((error) => {
     captureRequestError(error, { operation: "readiness_schema" });
     return { rows: [{ ready: false, auth_ready: false, mastra_ready: false }] };
@@ -178,7 +187,11 @@ app.get("/readyz", async (c) => {
   const authSchemaReady = schema.rows[0]?.auth_ready ?? false;
   const mastraSchemaReady = schema.rows[0]?.mastra_ready ?? false;
   const copilotModelStatus = getCopilotModelStatus();
-  const copilotReady = mastraSchemaReady && copilotModelStatus.configured;
+  let subscriptionTariffReady = true;
+  if (env.SUBSCRIPTION_MONTHLY_POINTS) {
+    try { getSubscriptionAssistantQuote(); } catch { subscriptionTariffReady = false; }
+  }
+  const copilotReady = mastraSchemaReady && copilotModelStatus.configured && subscriptionTariffReady;
   const ready = dataSchemaReady && authSchemaReady && copilotReady;
   return c.json(
     {
@@ -283,6 +296,7 @@ try {
   process.exit(1);
 }
 
+const stopPrepaidRecovery = startPrepaidRecovery();
 const productWorkers = serverProduct.startWorkers();
 const mastraRetention = startMastraRetentionScheduler();
 const appStoreMaintenance = appStoreBilling.service ? startAppStoreMaintenance(appStoreBilling.service) : null;
@@ -307,6 +321,7 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
         productWorkers?.stopAndDrain(),
         mastraRetention.stopAndDrain(),
         appStoreMaintenance?.stopAndDrain(),
+        stopPrepaidRecovery?.(),
       ]);
       const closeResults = await Promise.allSettled([
         mastra.shutdown(),

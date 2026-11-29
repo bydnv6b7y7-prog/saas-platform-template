@@ -9,6 +9,7 @@ import {
   getBillingIntervalForPlan,
   grantsPaidAccess,
   paidPlans,
+  parseSubscriptionMonthlyPoints,
   planLabel,
   summarizeBillingStatus,
   userBillingStatusSchema,
@@ -16,6 +17,16 @@ import {
 } from ".";
 
 describe("billing contract", () => {
+  test("the common Pro monthly allowance preserves plan-specific grants and the opt-in switch", () => {
+    expect(parseSubscriptionMonthlyPoints("800")).toEqual({ "pro-monthly": "800", "pro-yearly": "800" });
+    expect(parseSubscriptionMonthlyPoints('{"pro-monthly":"100","pro-yearly":"120"}'))
+      .toEqual({ "pro-monthly": "100", "pro-yearly": "120" });
+    expect(parseSubscriptionMonthlyPoints("  ")).toBeNull();
+    for (const invalid of ["0", "-5", "1.5", "1e3", '{"pro-monthly":"800"}']) {
+      expect(() => parseSubscriptionMonthlyPoints(invalid)).toThrow();
+    }
+  });
+
   test("validates every public HTTP projection at runtime", () => {
     expect(
       billingCatalogSchema.parse({

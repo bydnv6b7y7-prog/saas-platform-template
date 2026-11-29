@@ -55,6 +55,7 @@ export const stripeBilling: StripeBillingService = createStripeBilling({
   STRIPE_WEBHOOK_SECRET: env.STRIPE_WEBHOOK_SECRET,
   STRIPE_PRICE_PRO_MONTHLY: env.STRIPE_PRICE_PRO_MONTHLY,
   STRIPE_PRICE_PRO_YEARLY: env.STRIPE_PRICE_PRO_YEARLY,
+  SUBSCRIPTION_MONTHLY_POINTS: env.SUBSCRIPTION_MONTHLY_POINTS,
 });
 
 const postHogDeletion = resolvePostHogDeletionConfig(env);

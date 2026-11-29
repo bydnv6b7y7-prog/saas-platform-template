@@ -7,6 +7,7 @@
 export {};
 
 const SUITES = [
+  { name: "prepaid-wallet", file: "packages/db/src/prepaid.integration.test.ts", variable: "PREPAID_TEST_DATABASE_URL", database: "northwind_prepaid_test" },
   { name: "iap", file: "packages/db/src/iap.integration.test.ts", variable: "IAP_TEST_DATABASE_URL", database: "iap_test" },
   { name: "email-otp", file: "packages/auth/src/email-otp.postgres.test.ts", variable: "EMAIL_OTP_TEST_DATABASE_URL", database: "email_otp_test" },
   { name: "admin-users", file: "packages/auth/src/admin-users.postgres.test.ts", variable: "ADMIN_USERS_TEST_DATABASE_URL", database: "northwind_admin_users_test" },

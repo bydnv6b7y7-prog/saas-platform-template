@@ -19,7 +19,7 @@ function price(interval: "month" | "year", overrides: object = {}) {
     active: true,
     currency: "usd",
     product: "prod_pro",
-    recurring: { interval, interval_count: 1 },
+    recurring: { interval, interval_count: 1, usage_type: "licensed" },
     type: "recurring",
     unit_amount: 1_000,
     ...overrides,
@@ -29,6 +29,12 @@ function price(interval: "month" | "year", overrides: object = {}) {
 describe("Stripe billing configuration", () => {
   test("treats a completely absent configuration as disabled", () => {
     expect(resolveStripeBillingConfiguration({})).toEqual({ configured: false });
+  });
+
+  test("monthly points require Stripe billing even when all payment settings are absent", () => {
+    expect(() => resolveStripeBillingConfiguration({
+      SUBSCRIPTION_MONTHLY_POINTS: '{"pro-monthly":"10","pro-yearly":"20"}',
+    })).toThrow("missing STRIPE_SECRET_KEY");
   });
 
   test("fails closed when any Stripe setting is missing", () => {
@@ -141,5 +147,9 @@ describe("Stripe billing catalog", () => {
         year: price("year"),
       }),
     ).toThrow("must use USD");
+    expect(() => buildBillingCatalog({
+      month: price("month", { recurring: { interval: "month", interval_count: 1, usage_type: "metered" } }),
+      year: price("year"),
+    })).toThrow("licensed");
   });
 });

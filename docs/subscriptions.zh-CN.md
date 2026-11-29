@@ -67,6 +67,7 @@ https://<API_DOMAIN>/api/auth/stripe/webhook
 - `customer.subscription.created`
 - `customer.subscription.updated`
 - `customer.subscription.deleted`
+- `invoice.paid`
 
 把 endpoint 自己的 signing secret 保存为 `STRIPE_WEBHOOK_SECRET`。它不是 API key，测试和生产 endpoint
 各有独立 secret。签名验证和事件处理由 Better Auth 官方插件完成，不再编写第二套 Webhook handler。
@@ -79,6 +80,18 @@ bun run dev:stripe
 ```
 
 它将事件转发到 `http://localhost:3000/api/auth/stripe/webhook`。本地开发时需要与 `bun run dev` 同时运行。
+
+### 每月助手点数
+
+设置 `SUBSCRIPTION_MONTHLY_POINTS=800` 即可为月付 20 美元和年付 200 美元的 Pro 用户每个服务月发放 800 点。选择 `COPILOT_MODEL_PROVIDER=deepseek` 与 `COPILOT_MODEL=deepseek-flash`，或选择 `openrouter` 与 `openai/gpt-4o-mini`，并设置对应厂商凭据。内置费率按每百万 token 计，普通输入 100 点、输出 400 点，缓存读取在 DeepSeek 为 10 点、在 OpenRouter 为 50 点。显式设置 `PREPAID_TEXT_CATALOG` 会覆盖内置费率，自定义目录需含所选助手模型。已有部署仍可用 JSON 对象分别指定两档额度。
+
+Stripe 限制密钥需可读取发票、发票明细、价格和订阅。部署迁移后，对已付款的存量订阅先执行一次对账，再开放流量。漏收发票可重跑同一命令。
+
+```sh
+bun --env-file=apps/server/.env packages/auth/scripts/reconcile-subscription-credits.ts --all
+```
+
+月付和年付的未用点数都在下一个订阅月边界失效。立即取消按 Stripe 的实际终止时间截止。只在后台退还现金会保留订阅，运营要收回之后的权益时需同时取消。更换价格时须先安排旧 Price ID 对应订阅的迁移。
 
 ### Customer Portal
 

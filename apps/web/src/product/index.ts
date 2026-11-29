@@ -11,7 +11,7 @@ import type { SitemapEntry } from "@/lib/sitemap";
 
 import "./analytics";
 
-export type ProductLink = { to: NonNullable<LinkProps["to"]>; label: string; icon: LucideIcon };
+type ProductLink = { to: NonNullable<LinkProps["to"]>; label: string; icon: LucideIcon };
 
 /** Brand link, post-login default and "back" destination. */
 export const productHome = { to: "/", label: "Home" } as const;

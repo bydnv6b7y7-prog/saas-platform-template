@@ -32,15 +32,25 @@ function runtimeApp(overrides: Record<string, unknown> = {}, downstream?: Hono) 
     isPageToolContinuation: async () => false,
     ...overrides,
   };
-  const terminal =
-    downstream ??
-    new Hono().all("*", (c) => c.json({ reached: true }));
-  return createCopilotRuntimeApp(dependencies, terminal);
+  return createCopilotRuntimeApp(dependencies, downstream);
 }
 
 const runPath = `${COPILOT_RUNTIME_PATH}/agent/${ASSISTANT_AGENT_ID}/run`;
+const acceptedRun = new Hono().post(runPath, (c) => c.json({ reached: true }));
 
 describe("Copilot runtime request boundary", () => {
+  test("only canonical app operations enter the SDK, with static suggestions supplied by the UI", async () => {
+    let dispatched = 0;
+    const downstream = new Hono().all("*", (c) => { dispatched++; return c.body(null, 204); });
+    const app = runtimeApp({}, downstream);
+    for (const path of [`${runPath}/`, `${COPILOT_RUNTIME_PATH}/unused`, runPath.replace("/run", "/suggest")]) {
+      expect((await app.request(`http://localhost${path}`, { method: "POST" })).status).toBe(404);
+    }
+    expect(dispatched).toBe(0);
+    expect((await app.request(`http://localhost${runPath}`, { method: "POST" })).status).toBe(204);
+    expect(dispatched).toBe(1);
+  });
+
   test("maps an authentication outage to an explicit fail-closed response", async () => {
     const app = runtimeApp({
       resolvePrincipal: async () => {
@@ -88,6 +98,15 @@ describe("Copilot runtime request boundary", () => {
 
     expect(response.status).toBe(200);
     expect(receivedPrincipal).toEqual({ id: "admin-1", role: "admin" });
+  });
+
+  test("advertises assistant tools with OpenBot run guidance disabled", async () => {
+    const response = await runtimeApp().request(`http://localhost${COPILOT_RUNTIME_PATH}/info`);
+    expect(response.status).toBe(200);
+    const { agents } = await response.json();
+    const capabilities = agents[ASSISTANT_AGENT_ID].capabilities;
+    expect(capabilities.tools.supported).toBe(true);
+    expect(Object.keys(capabilities.custom ?? {})).not.toContain("openbot.runGuidance");
   });
 
   test("keeps quota persistence failures separate from downstream failures", async () => {
@@ -138,7 +157,7 @@ describe("Copilot runtime request boundary", () => {
       releaseRun: async () => {
         refunds += 1;
       },
-    });
+    }, acceptedRun);
 
     const response = await app.request(`http://localhost${runPath}`, {
       method: "POST",
@@ -159,7 +178,7 @@ describe("Copilot runtime request boundary", () => {
           reservation: { windows: [] },
         };
       },
-    });
+    }, acceptedRun);
 
     const response = await app.request(`http://localhost${runPath}`, {
       method: "POST",

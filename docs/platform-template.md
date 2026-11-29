@@ -22,7 +22,7 @@
 | Location | Contents | Entry the platform goes through (contract) |
 | --- | --- | --- |
 | `packages/product` | Product schema, tRPC routes, product env (`productEnv`), assistant tool contracts, e2e steps (`e2e.ts`) | `router.ts` (composes `appRouter`), `assistant-contracts.ts` (`ASSISTANT_AGENT_ID`, `ASSISTANT_PAGE_TOOL_NAMES`, `AssistantPageContext`); the `db:post-migrate` script |
-| `apps/server/src/product` | Ingestion, CLI, workers, tools/skills/instructions for the App Store Agent | `index.ts`: `assistantAgents`, `serverProduct` (service name, readiness tables, status, metrics, background workers) |
+| `apps/server/src/product` | Product CLI, workers, assistant tools, instructions and bundled `SKILL.md` files | `index.ts`: `assistantAgents`, `serverProduct` (service name, readiness tables, status, metrics, background workers) |
 | `apps/web/src/product` | Chart/market/Finding components, App SEO, sitemap, assistant page context and tool rendering | `index.ts` (navigation, home page, Admin tabs and settings, footer, SEO, pricing copy, login page copy, sitemap), `assistant/index.tsx` (page context hook, page tools, renderers, welcome card) |
 | `apps/web/src/routes/**/(product)/` | Product pages and legal pages (each product has its own privacy policy/terms) | Pages that require sign-in go in `routes/_auth/(product)/`, admin pages in `routes/admin/(product)/`, so they inherit the parent layout's guards |
 

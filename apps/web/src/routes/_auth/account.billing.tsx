@@ -23,11 +23,14 @@ import {
 } from "@/lib/billing";
 import { productHome, productPricing } from "@/product";
 import { brandName } from "@/lib/brand";
+import { PrepaidWallet } from "@/components/billing/prepaid-wallet";
+import { z } from "zod";
 
 export const Route = createFileRoute("/_auth/account/billing")({
   component: AccountBillingPage,
-  validateSearch: (search: Record<string, unknown>): { checkout?: "success" } => ({
-    ...(search.checkout === "success" ? { checkout: "success" as const } : {}),
+  validateSearch: z.object({
+    checkout: z.literal("success").optional().catch(undefined),
+    prepaidOrder: z.uuid().optional().catch(undefined),
   }),
 });
 
@@ -37,7 +40,11 @@ function AccountBillingPage() {
   const navigate = Route.useNavigate();
   const queryClient = useQueryClient();
   const userId = user.id;
-  const billingStatus = useQuery(billingStatusQueryOptions(userId));
+  const [confirmingCheckout, setConfirmingCheckout] = useState(false);
+  const billingStatus = useQuery({
+    ...billingStatusQueryOptions(userId),
+    refetchInterval: (query) => confirmingCheckout && !query.state.data?.subscription?.grantsAccess ? 3_000 : false,
+  });
   const catalog = useQuery(billingCatalogQueryOptions());
   const currentSubscription = billingStatus.data?.subscription ?? null;
   const hasAdminAccess = billingStatus.data?.accessSource === "admin";
@@ -45,10 +52,17 @@ function AccountBillingPage() {
 
   useEffect(() => {
     if (search.checkout !== "success") return;
-    toast.success("Checkout completed");
+    setConfirmingCheckout(true);
+    toast.info("Checking subscription status with Stripe.");
     void queryClient.invalidateQueries({ queryKey: billingStatusQueryKey(userId) });
     void navigate({ to: "/account/billing", search: {}, replace: true });
   }, [navigate, queryClient, search.checkout, userId]);
+
+  useEffect(() => {
+    if (!confirmingCheckout) return;
+    const timer = window.setTimeout(() => setConfirmingCheckout(false), 120_000);
+    return () => window.clearTimeout(timer);
+  }, [confirmingCheckout]);
 
   const openPortal = async () => {
     setOpeningPortal(true);
@@ -208,6 +222,8 @@ function AccountBillingPage() {
           </Link>
         </Card>
       )}
+      <PrepaidWallet key={userId} userId={userId} returnOrder={search.prepaidOrder}
+        expectsGrant={!!(catalog.data?.configured && catalog.data.monthlyPoints && (currentSubscription?.grantsAccess || confirmingCheckout))} />
     </div>
   );
 }

@@ -2,8 +2,7 @@
 
 **English** | [简体中文](ai-assistant.zh-CN.md)
 
-> Status: Current (2026-09-01)
-> This capability serves signed-in users and is independent of the paused Market/Finding batch jobs.
+> The template assistant helps signed-in users work with their notes.
 
 ## Architecture
 
@@ -14,26 +13,24 @@ signed-in React user
   → existing Hono API /api/copilotkit/*
   → CopilotRuntime v2
   → @ag-ui/mastra local agent bridge
-  → Mastra agent + tools + skills + thread-scoped working-memory state signals
-  → existing ranking repository + selected Mastra model provider
+  → Mastra agent + notes tools + notes-workflow skill
+  → user-scoped notes repository + selected Mastra model provider
   → PostgreSQL schema: mastra
-      ├─ Mastra threads, messages, traces, and working memory
+      ├─ Mastra threads, messages, and traces
       └─ AG-UI runs and append-only protocol events
 ```
 
 There is no second AI server. The existing Bun/Hono process owns the runtime, and the existing
 PostgreSQL pool is shared with `PostgresStore`. CopilotKit uses its multi-route AG-UI transport;
-the UI selects `app-store-assistant` explicitly.
+the UI selects `assistant` explicitly.
 
 ### Conversation history contract
 
 History has three deliberately separate responsibilities:
 
-1. **Canonical conversation** — Mastra Memory owns the complete thread, messages, title, and
-   thread-scoped working memory. This is the only history used as model memory.
-2. **Bounded model context** — each model step receives at most the latest 16 messages and then a
-   contiguous recent suffix capped by `ASSISTANT_CONTEXT_TOKEN_LIMIT` (32,000 by default). Full
-   messages stay stored; stale tool payloads are filtered before token trimming.
+1. **Conversation history** — Mastra Memory stores each thread and its messages.
+2. **Model context** — the notes agent configures Mastra Memory with `lastMessages: 16` and
+   semantic recall disabled.
 3. **UI replay projection** — append-only AG-UI run/events reproduce streaming, tool, interrupt,
    and terminal states after reconnect. They are transport state, not an additional source of
    model memory.
@@ -42,21 +39,37 @@ This follows Mastra's [message-history model](https://mastra.ai/docs/memory/mess
 AG-UI's [event protocol](https://docs.ag-ui.com/concepts/events): durable messages answer “what was
 said,” while ordered lifecycle events answer “how this run should be rendered and resumed.”
 
-`resourceId` always comes from the Better Auth session, while working memory and AG-UI replay are
-further isolated by thread. Semantic recall and cross-thread resource memory remain disabled.
-Observational Memory is also intentionally disabled until measured long-thread failures justify
-its extra model cost and summarization risk. Mastra model spans already record actual token usage,
-so that decision can be based on traces rather than message-count guesses.
+The server derives `resourceId` from the Better Auth session and scopes AG-UI replay to the
+authenticated user and thread.
 
 Deleting a conversation is a hard, owner-scoped lifecycle operation: the API first removes its
 derived AG-UI runs/events (events cascade from runs), then calls Mastra `memory.deleteThread()` to
-remove the canonical thread, messages, and working memory. Active runs return `409`; cleanup is
+remove the thread and its messages. Active runs return `409`; cleanup is
 retryable if storage is temporarily unavailable. Archive is intentionally not aliased to delete—an
 archive/recovery state will be added only when the product exposes a real recovery lifecycle.
 
-Versions verified on 2026-08-30: Mastra Core 1.63.0, `@ag-ui/mastra` 1.1.2, and CopilotKit
-1.69.2. The bridge's direct AG-UI peers are locked to Core/Client 0.0.58 because that is the API
-version used to build 1.1.2.
+The server lockfile resolves Mastra Core 1.86.0, `@ag-ui/mastra` 2.1.0, AG-UI Core/Client 1.0.5,
+and CopilotKit Runtime 1.90.2. The adapter copies the server's request context for each run and
+resume. The product keeps assistant instructions on the server with `runGuidance: false`.
+
+## Notes workflow skill
+
+The notes agent registers one instruction-only skill through Mastra's `Agent.skills`. Its
+version-controlled Markdown file contains the skill name, description, and instructions. The
+server bundles the Markdown as text. Mastra shows the model the catalog entry and lets it call
+`skill` to load the instructions when a request involves notes. This registration requires no
+Mastra workspace or filesystem tools. [Notes workflow](../apps/server/src/product/skills/notes-workflow/SKILL.md) · [Product agent](../apps/server/src/product/index.ts) · [Mastra agent skills](https://mastra.ai/docs/skills) · [Agent Skills specification](https://agentskills.io/specification)
+
+To add another instruction-only skill, create `apps/server/src/product/skills/<name>/SKILL.md`.
+Set its frontmatter `name` to the directory name and describe when it applies in `description`.
+Import the Markdown as text in the product agent and add `bundledSkill("<name>", markdown)` to its `skills` array.
+The helper validates the file with Mastra before registering it. [Registration helper](../apps/server/src/mastra/bundled-skill.ts)
+
+- To read notes, `listNotes` queries the current session user's notes, newest first. The tool
+  returns titles, short excerpts and attachment indicators.
+- To create a note, `createNote` presents a draft. **Save note** calls the authenticated
+  `notes.create` mutation. **Discard** closes the draft without writing. The assistant can report
+  a saved note once the tool returns `ok: true`. [Note tools in the UI](../apps/web/src/product/notes/assistant.tsx) · [Notes API](../packages/product/src/routers/notes.ts)
 
 ## Implemented capabilities
 
@@ -67,37 +80,10 @@ version used to build 1.1.2.
   The user opens it from a contextual floating orb. Desktop width is 360–520px (420px default),
   resizable by pointer or keyboard and persisted locally; below 1100px the same surface is a
   full-screen dialog with focus trapping, Escape dismissal, and background inertness.
-- On `/rankings`, the sidecar reuses the page's tRPC/React Query keys for latest or date-range
-  evidence. Category, chart, device, storefront, exact UTC range, `dataAsOf`, freshness, 24h-baseline
-  availability, historical coverage, and publication state are rendered in the context card and
-  passed through `useAgentContext`, so the UI and agent receive one scope.
-- Starter prompts adapt to the visible scope. `getLatestChart` handles latest/strict 24-hour
-  questions and returns the requested Top N up to 100; `getDateRangeLeaderboard` handles an explicit
-  inclusive UTC range up to 366 days, returns Top N up to 100, and rejects future dates;
-  `getChartSnapshot` returns the latest complete point-in-time observation inside one requested UTC
-  date when a daily aggregate lacks publishable coverage; `getAppRankingHistory` handles one app's
-  observed trend window. Snapshot output is always labeled with its exact timestamp and is never
-  presented as a full-day aggregate. Tool results keep full UI data, while `toModelOutput` projects
-  compact, evidence-complete model input.
-- A Mastra `ToolCallFilter` removes retired tool calls and prior-run skill payloads from
-  model-facing history without changing stored messages or the thread UI. Current tool schemas
-  always take precedence over names or arguments quoted in older turns, and internal validation
-  details are not user-facing guidance.
-- A Mastra `TokenLimiter` runs after that filter on every model step. It keeps a contiguous recent
-  history suffix within the configured token budget, preventing one large tool result or a long
-  multi-step thread from overrunning a provider context window.
-- The base instructions contain only stable behavior and evidence rules. The conditional Mastra
-  skill `app-store-ranking-methodology` supplies date-range-leaderboard methodology and the scope
-  catalog only when that specialized knowledge is needed.
-- `createRankingsBrief` calls Mastra Structured Output with a Zod schema; the Sidebar renders the
-  validated result as generative UI. The server adds App IDs only after rank + normalized-name
-  matching against source facts; chart rows and reliable brief observations link back to the
-  correct Rankings/App scope.
 - The visible run stage is reduced only from events for the current AG-UI run. Replayed history is
-  ignored; backend tool work stays generically labeled because the adapter buffers tool events, while
-  frontend navigation reports actual execution. The stage disappears on the first visible text or a
+  ignored. The stage disappears on the first visible text or a
   matching terminal event. There are no timers, percentages, or synthetic progress states.
-- Mastra Observability stores model/tool traces in PostgreSQL with a sensitive-data processor.
+- Mastra Observability exports model and tool traces to PostgreSQL.
 - Model selection supports native DeepSeek, the OpenRouter gateway, and the existing
   OpenAI-compatible path without extra provider SDKs or implicit failover.
 - Completed and in-flight AG-UI events are append-only and replayable across reconnects or API
@@ -107,12 +93,8 @@ version used to build 1.1.2.
   at a time, restore the full AG-UI stream, or start a lazily created conversation. The first
   completed answer saves a normalized title from the first user message; no title model call is
   made.
-- Working memory is scoped to the Mastra thread and owned by the authenticated Better Auth user.
-  Analysis goals and conversation preferences therefore never enter another conversation;
-  transient chart facts remain excluded.
-- Application RequestContext keys are Zod-validated and typed. Transport-only values such as the
-  AG-UI payload, authenticated resource id, and abort signal use raw infrastructure keys; client
-  labels are canonicalized from server-owned scope ids before entering instructions.
+- The server validates application request context with Zod. The browser supplies the current
+  page path, and the authenticated session supplies the resource ID used for note access.
 - Access is resolved server-side as Admin, Stripe subscription, or Free. Admin accounts receive
   Pro limits without a synthetic subscription; subscribed accounts are authorized only from the
   webhook-synchronized projection. Each logical user request reserves its five-minute and UTC-day
@@ -121,8 +103,7 @@ version used to build 1.1.2.
 
 ## Security and product boundaries
 
-- Every runtime request requires a valid Better Auth session. Public ranking reads stay public;
-  model spend does not.
+- Every runtime request requires a valid Better Auth session.
 - Runner storage keys are non-reversible hashes namespaced by authenticated user. PostgreSQL leases
   serialize one run per thread, propagate stop requests across instances, and recover an unfinished
   stream after process loss. Generic local thread-listing and clearing endpoints are not exposed.
@@ -139,16 +120,14 @@ version used to build 1.1.2.
   `resourceId` against the session user, return 404 for a foreign thread, and expose only sanitized
   thread DTOs. Delete also clears the matching user-scoped AG-UI replay projection. Search and
   archive are not exposed.
-- The agent reads current ranking facts but never writes Market, Finding, Trend, or Case data.
-  Rank is not converted into downloads, revenue, retention, users, market share, or causation.
 
 ## Usage configuration
 
 Free / Pro limits are maintained at Admin → Settings (`/admin/config`), with a persisted
 snapshot and before/after audit history. New requests read the latest limits; running requests
 keep their original reservation and existing usage is never reset by a settings change.
-See [configuration ownership and migration](./configuration.md). Provider, model, context budget,
-and credentials remain deployment configuration.
+See [configuration ownership and migration](./configuration.md). Provider, model, and credentials
+remain deployment configuration.
 
 ## Provider configuration
 
@@ -160,7 +139,6 @@ Dokploy or another deployment secret store and inject it only into the API proce
 # Direct DeepSeek
 COPILOT_MODEL_PROVIDER=deepseek
 COPILOT_MODEL=deepseek-v4-flash
-ASSISTANT_CONTEXT_TOKEN_LIMIT=32000
 DEEPSEEK_API_KEY=sk-...
 
 # Or OpenRouter; model is the upstream provider/model id
@@ -177,8 +155,8 @@ DEEPSEEK_API_KEY=sk-...
 
 `COPILOT_MODEL` also accepts the full Mastra id, such as `deepseek/deepseek-v4-flash` or
 `openrouter/deepseek/deepseek-v4-flash`. Provider choice is explicit: credentials from another
-provider are never used as fallback. Because this assistant uses tools and Structured Output, an
-OpenRouter replacement model must support both capabilities. Check Mastra's current
+provider are never used as fallback. The notes assistant requires a model
+that supports tool calling. Check Mastra's current
 [DeepSeek models](https://mastra.ai/models/providers/deepseek) and
 [OpenRouter gateway](https://mastra.ai/models/gateways/openrouter) registries before changing it.
 
@@ -190,8 +168,6 @@ OpenRouter replacement model must support both capabilities. Check Mastra's curr
 
    ```bash
    bun run db:migrate
-   cd apps/server
-   bun run mastra:migrate
    ```
 
 For Dokploy, put the values in the ignored `.env.dokploy.local` deployment-secret file and rerun
@@ -216,14 +192,9 @@ its response reports only the non-secret provider and model ids.
   API container stateful. In-flight events are persisted before lease completion so another API
   instance can replay them.
 - Mastra shutdown is awaited before the shared PostgreSQL pool closes, so buffered traces flush.
-- `patches/@ag-ui%2Fmcp-apps-middleware@0.0.3.patch` only adds the missing ESM/CJS conditional
-  export map required by Bun 1.4; remove it after the upstream package ships one.
 - An unauthenticated `/api/copilotkit/*` request must return `401`.
 - With the selected environment configuration missing or inconsistent, the runtime fails closed
   with `503` and does not expose credential material.
-- `bun run product eval:agent` from `apps/server` runs opt-in live behavior checks with deterministic,
-  side-effect-free tool fixtures for tool selection, arguments, data-before-navigation ordering,
-  and the one-navigation limit. Deterministic trajectory checks remain in the normal test suite.
 
 The deployment policy follows OWASP guidance on least privilege and secret lifecycle management:
 [Secrets Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html).

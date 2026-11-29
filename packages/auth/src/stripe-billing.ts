@@ -1,14 +1,20 @@
 import {
   billingIntervals,
   paidPlans,
+  parseSubscriptionMonthlyPoints,
   type BillingCatalog,
   type BillingInterval,
 } from "@northwind/billing";
+import { db, eq, pool } from "@northwind/db";
+import { createPrepaidStore } from "@northwind/db/prepaid";
+import { user } from "@northwind/db/schema/auth";
 import { stripeSecretMode } from "@northwind/env/stripe";
 import { stripe } from "@better-auth/stripe";
 import Stripe from "stripe";
 
 import { serverAnalytics } from "./analytics";
+import { createSubscriptionCredits } from "./subscription-credits";
+import { subscriptionUnitAmount } from "./subscription-price";
 
 const STRIPE_API_VERSION = "2026-10-28.endive" as const;
 const CATALOG_TTL_MS = 5 * 60 * 1_000;
@@ -21,6 +27,7 @@ type StripeBillingEnvironment = {
   STRIPE_WEBHOOK_SECRET?: string;
   STRIPE_PRICE_PRO_MONTHLY?: string;
   STRIPE_PRICE_PRO_YEARLY?: string;
+  SUBSCRIPTION_MONTHLY_POINTS?: string;
 };
 
 type ConfiguredStripeBilling = {
@@ -37,9 +44,11 @@ type StripeBillingConfiguration =
 
 export type StripeBillingService = {
   configured: boolean;
+  client: Stripe | null;
   livemode: boolean | null;
   plugin: ReturnType<typeof stripe> | null;
   getCatalog: () => Promise<BillingCatalog>;
+  reconcileSubscriptionCredits: (stripeSubscriptionId: string) => Promise<void>;
   cancelSubscriptionAtPeriodEnd: (stripeSubscriptionId: string) => Promise<void>;
 };
 
@@ -58,7 +67,9 @@ export function resolveStripeBillingConfiguration(
   ) as Record<(typeof environmentKeys)[number], string | undefined>;
   const configuredKeys = environmentKeys.filter((key) => values[key]);
 
-  if (configuredKeys.length === 0) return { configured: false };
+  if (configuredKeys.length === 0 && !environment.SUBSCRIPTION_MONTHLY_POINTS?.trim()) {
+    return { configured: false };
+  }
 
   const missing = environmentKeys.filter((key) => !values[key]);
   if (missing.length > 0) {
@@ -109,7 +120,7 @@ type CatalogPrice = Pick<
 
 export function buildBillingCatalog(
   prices: Record<BillingInterval, CatalogPrice>,
-): BillingCatalog {
+): Extract<BillingCatalog, { configured: true }> {
   const productIds = new Set<string>();
   const unitAmounts = {} as Record<BillingInterval, number>;
 
@@ -118,21 +129,9 @@ export function buildBillingCatalog(
     const productId =
       typeof price.product === "string" ? price.product : price.product.id;
 
-    if (!price.active || price.type !== "recurring" || !price.recurring) {
-      throw new Error(`Stripe ${interval} price must be an active recurring price`);
-    }
-    if (price.recurring.interval !== interval || price.recurring.interval_count !== 1) {
-      throw new Error(`Stripe ${interval} price has a mismatched recurring interval`);
-    }
-    if (price.unit_amount === null || price.unit_amount <= 0) {
-      throw new Error(`Stripe ${interval} price must have a positive fixed unit amount`);
-    }
-    if (price.currency !== "usd") {
-      throw new Error(`Stripe ${interval} price must use USD`);
-    }
-
+    if (!price.active) throw new Error(`Stripe ${interval} price must be active`);
     productIds.add(productId);
-    unitAmounts[interval] = price.unit_amount;
+    unitAmounts[interval] = subscriptionUnitAmount(price, interval);
   }
 
   if (productIds.size !== 1) {
@@ -152,9 +151,11 @@ export function createStripeBilling(
   if (!configuration.configured) {
     return {
       configured: false as const,
+      client: null,
       livemode: null,
       plugin: null,
       getCatalog: async (): Promise<BillingCatalog> => ({ configured: false }),
+      async reconcileSubscriptionCredits() { throw new Error("Stripe billing is not configured"); },
       // Callers gate on `configured`; this stub keeps the service total.
       cancelSubscriptionAtPeriodEnd: async (): Promise<void> => {
         throw new Error("Stripe billing is not configured");
@@ -171,9 +172,22 @@ export function createStripeBilling(
     name: paidPlans[interval].id,
     priceId: configuration.priceIds[interval],
   }));
+  const monthlyPoints = parseSubscriptionMonthlyPoints(environment.SUBSCRIPTION_MONTHLY_POINTS);
+  const credits = createSubscriptionCredits({
+    stripe: stripeClient,
+    livemode: configuration.livemode,
+    priceIds: configuration.priceIds,
+    monthlyPoints,
+    store: createPrepaidStore(pool, configuration.livemode),
+    async findOwner(customerId) {
+      const [account] = await db.select({ id: user.id }).from(user).where(eq(user.stripeCustomerId, customerId));
+      return account?.id ?? null;
+    },
+  });
   const plugin = stripe({
     stripeClient,
     stripeWebhookSecret: configuration.webhookSecret,
+    onEvent: credits.onEvent,
     subscription: {
       enabled: true,
       plans,
@@ -189,13 +203,16 @@ export function createStripeBilling(
       stripeClient.prices.retrieve(configuration.priceIds.month),
       stripeClient.prices.retrieve(configuration.priceIds.year),
     ]);
-    return buildBillingCatalog({ month, year });
+    const catalog = buildBillingCatalog({ month, year });
+    return monthlyPoints ? { ...catalog, monthlyPoints } : catalog;
   };
 
   return {
     configured: true as const,
+    client: stripeClient,
     livemode: configuration.livemode,
     plugin,
+    reconcileSubscriptionCredits: credits.reconcile,
     async cancelSubscriptionAtPeriodEnd(
       stripeSubscriptionId: string,
     ): Promise<void> {
