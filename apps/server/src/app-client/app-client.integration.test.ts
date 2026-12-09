@@ -127,6 +127,11 @@ if (!url || process.env.APP_FEEDBACK_TEST_CHILD !== "1") {
         this.check();
         return this.objects.get(key)?.bytes.slice(0, count) ?? null;
       }
+      async read(key: string) {
+        this.check();
+        const object = this.objects.get(key);
+        return object ? { bytes: object.bytes, contentType: object.contentType } : null;
+      }
       async presignDownload(key: string) { return `memory://bucket/${key}?view`; }
       async delete(key: string) {
         this.check();

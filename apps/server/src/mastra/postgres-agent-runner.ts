@@ -18,10 +18,12 @@ import {
 } from "@copilotkit/runtime/v2";
 import { Observable, ReplaySubject } from "rxjs";
 
+import { withinAssistantRun } from "./memory-run-lease";
 import { subscriptionAssistantContext } from "./request-context";
 import { logError } from "../logging";
 import { FAILED_RUN_MESSAGE, isCancelledRun, publicRunFailure } from "./run-lifecycle";
 import {
+  type CanonicalThreadDeletion,
   type DeleteAgentThreadHistoryResult,
   PostgresAgentRunStore,
   type AgentRunStatus,
@@ -90,6 +92,7 @@ type ActiveRun = {
 
 type PostgresAgentRunnerOptions = {
   store?: AgentRunStore;
+  settleThread?: (threadId: string) => Promise<void>;
   leaseMs?: number;
   heartbeatMs?: number;
   connectPollMs?: number;
@@ -138,6 +141,7 @@ function statusAfter(events: readonly BaseEvent[], stopRequested = false): Final
  */
 export class PostgresAgentRunner extends AgentRunner {
   private readonly store: AgentRunStore;
+  private readonly settleThread?: PostgresAgentRunnerOptions["settleThread"];
   private readonly leaseMs: number;
   private readonly heartbeatMs: number;
   private readonly connectPollMs: number;
@@ -148,6 +152,7 @@ export class PostgresAgentRunner extends AgentRunner {
   constructor(options: PostgresAgentRunnerOptions = {}) {
     super();
     this.store = options.store ?? new PostgresAgentRunStore();
+    this.settleThread = options.settleThread;
     this.pageToolNames = new Set(options.pageToolNames ?? ASSISTANT_PAGE_TOOL_NAMES);
     this.leaseMs = positiveInteger(options.leaseMs ?? DEFAULT_LEASE_MS, "leaseMs");
     this.heartbeatMs = positiveInteger(
@@ -300,11 +305,11 @@ export class PostgresAgentRunner extends AgentRunner {
   }
 
   /**
-   * Removes the AG-UI replay projection for a conversation. Mastra messages
-   * remain the canonical history and are deleted separately through Memory.
+   * Delete replay and, when supplied, the canonical conversation under the same run admission lock.
    */
   async deleteThreadHistory(
     threadId: string,
+    canonical?: CanonicalThreadDeletion,
   ): Promise<DeleteAgentThreadHistoryResult> {
     if (this.activeRuns.has(threadId)) {
       return { active: true, deletedRunCount: 0 };
@@ -313,7 +318,7 @@ export class PostgresAgentRunner extends AgentRunner {
     if (this.activeRuns.has(threadId)) {
       return { active: true, deletedRunCount: 0 };
     }
-    return this.store.deleteThreadHistory(threadId);
+    return this.store.deleteThreadHistory(threadId, canonical);
   }
 
   async stop(request: AgentRunnerStopRequest): Promise<boolean | undefined> {
@@ -336,9 +341,10 @@ export class PostgresAgentRunner extends AgentRunner {
     const active = [...this.activeRuns.entries()];
     await Promise.allSettled(
       active.map(async ([threadId, run]) => {
-        await this.store.requestStop({ threadId, runId: run.record.runId });
-        run.stopRequested = true;
-        this.abort(run, "shutdown");
+        if (await this.store.requestStop({ threadId, runId: run.record.runId })) {
+          run.stopRequested = true;
+          this.abort(run, "shutdown");
+        }
       }),
     );
     if (this.runTasks.size === 0) return;
@@ -355,6 +361,7 @@ export class PostgresAgentRunner extends AgentRunner {
     await this.finalizeExpiredRun(request.threadId);
     const ownerToken = randomUUID();
     const record = await this.store.startRun({
+      canonicalThreadId: request.input.threadId,
       threadId: request.threadId,
       runId: request.input.runId,
       agentId: request.agent.agentId ?? "default",
@@ -448,28 +455,30 @@ export class PostgresAgentRunner extends AgentRunner {
             throw new Error("A fresh user message or pending tool result is required.");
           }
         }
-        await request.agent.runAgent(request.input, {
-          onEvent: ({ event }) => {
-            let processed = event;
-            if (event.type === EventType.RUN_STARTED) {
-              const started = event as RunStartedEvent;
-              if (!started.input) {
-                const messages = request.input.messages?.filter(
-                  (message) => !previousMessageIds.has(message.id),
-                );
-                processed = {
-                  ...started,
-                  input: {
-                    ...request.input,
-                    ...(messages ? { messages } : {}),
-                  },
-                } as RunStartedEvent;
+        await withinAssistantRun(record, () =>
+          request.agent.runAgent(request.input, {
+            onEvent: ({ event }) => {
+              let processed = event;
+              if (event.type === EventType.RUN_STARTED) {
+                const started = event as RunStartedEvent;
+                if (!started.input) {
+                  const messages = request.input.messages?.filter(
+                    (message) => !previousMessageIds.has(message.id),
+                  );
+                  processed = {
+                    ...started,
+                    input: {
+                      ...request.input,
+                      ...(messages ? { messages } : {}),
+                    },
+                  } as RunStartedEvent;
+                }
               }
-            }
-            if (!isClientVisibleAgentEvent(processed)) return;
-            persist(processed);
-          },
-        });
+              if (!isClientVisibleAgentEvent(processed)) return;
+              persist(processed);
+            },
+          }),
+        );
         await persistenceQueue;
         if (persistenceFailure) throw persistenceFailure;
       } catch (error) {
@@ -479,15 +488,40 @@ export class PostgresAgentRunner extends AgentRunner {
         }
       }
 
+      if (!active.ownershipLost && !persistenceFailure) {
+        try {
+          const disposition = await this.store.beginFinalization(record);
+          if (!disposition) {
+            active.ownershipLost = true;
+            this.logFailure("finish", new Error("AG-UI run ownership was lost."));
+          } else {
+            active.stopRequested = disposition.stopRequested;
+          }
+        } catch (error) {
+          persistenceFailure ??= error;
+          active.storeFailed = true;
+          this.logFailure("finish", error);
+        }
+      }
+
       finalize(runError);
       await persistenceQueue;
+      // Terminal events have reached the client. Keep renewing this run's lease until any
+      // background memory work settles so another replica cannot delete the thread underneath it.
+      if (!active.ownershipLost && !persistenceFailure) {
+        try {
+          await this.settleThread?.(request.input.threadId);
+        } catch (error) {
+          this.logFailure("settle", error);
+        }
+      }
       const status = statusAfter(events, active.stopRequested);
       if (!active.ownershipLost && !persistenceFailure) {
         try {
           const finished = await this.store.finishRun({
             runRecordId: record.id,
             ownerToken: record.ownerToken,
-            expectedStatus: "running",
+            expectedStatus: "finalizing",
             status,
           });
           if (!finished) throw new Error("AG-UI run ownership was lost.");
@@ -560,11 +594,12 @@ export class PostgresAgentRunner extends AgentRunner {
     try {
       const stored = await this.store.loadRunEvents(claimed.id);
       const events = stored.map((row) => row.event);
-      // The recovery finalizer adds a synthetic error to unterminated runs.
-      const status = statusAfter(events);
+      // The recovery finalizer adds a synthetic error to unterminated runs unless stop was requested.
+      const status = statusAfter(events, claimed.stopRequested);
       let sequence = (stored.at(-1)?.sequence ?? -1) + 1;
       for (const event of finalizeRunEvents(events, {
-        interruptionMessage: INTERRUPTED_RUN_MESSAGE,
+        stopRequested: claimed.stopRequested,
+        ...(!claimed.stopRequested ? { interruptionMessage: INTERRUPTED_RUN_MESSAGE } : {}),
       })) {
         const appended = await this.store.appendEvent({
           runRecordId: claimed.id,

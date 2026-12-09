@@ -16,6 +16,7 @@ const SUITES = [
   { name: "settings", file: "packages/api/src/operational-settings.integration.test.ts", variable: "OPS_TEST_DATABASE_URL", database: "northwind_config_governance_test" },
   { name: "app-store-admin", file: "packages/api/src/app-store-admin.integration.test.ts", variable: "IAP_ADMIN_TEST_DATABASE_URL", database: "northwind_iap_admin_test" },
   { name: "user-objects", file: "packages/api/src/user-objects.integration.test.ts", variable: "USER_OBJECTS_TEST_DATABASE_URL", database: "northwind_user_objects_test" },
+  { name: "observation-ownership", file: "apps/server/src/mastra/observation-ownership.integration.test.ts", variable: "OBSERVATION_OWNERSHIP_TEST_DATABASE_URL", database: "northwind_observation_ownership_test" },
   { name: "app-feedback", file: "apps/server/src/app-client/app-client.integration.test.ts", variable: "APP_FEEDBACK_TEST_DATABASE_URL", database: "northwind_app_feedback_test" },
 ];
 

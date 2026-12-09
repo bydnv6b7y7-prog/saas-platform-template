@@ -175,8 +175,11 @@ app.get("/readyz", async (c) => {
              AND column_name = 'issuer' AND is_nullable = 'NO'
          ) AS auth_ready,
          to_regclass('mastra.mastra_threads') IS NOT NULL
+         AND to_regclass('mastra.mastra_messages') IS NOT NULL
+         AND to_regclass('mastra.mastra_observational_memory') IS NOT NULL
          AND to_regclass('mastra.ag_ui_runs') IS NOT NULL
-         AND to_regclass('mastra.ag_ui_events') IS NOT NULL AS mastra_ready`,
+         AND to_regclass('mastra.ag_ui_events') IS NOT NULL
+         AND to_regclass('public.stored_object') IS NOT NULL AS mastra_ready`,
     [[...serverProduct.readinessTables, ...(env.SUBSCRIPTION_MONTHLY_POINTS || env.PREPAID_TEXT_CATALOG
       ? PREPAID_WALLET_TABLES.map((table) => "public." + table) : [])]],
   ).catch((error) => {

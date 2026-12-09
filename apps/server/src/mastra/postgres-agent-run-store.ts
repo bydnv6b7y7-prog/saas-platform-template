@@ -1,4 +1,4 @@
-import { rawQuery } from "@northwind/db";
+import { pool } from "@northwind/db";
 import type { BaseEvent } from "@ag-ui/client";
 
 export type AgentRunStatus =
@@ -29,18 +29,25 @@ export type AgentRunHeartbeat = {
   stopRequested: boolean;
 };
 
+export type CanonicalThreadDeletion = {
+  threadId: string;
+  remove: () => Promise<void>;
+};
+
 export type DeleteAgentThreadHistoryResult = {
   active: boolean;
   deletedRunCount: number;
 };
 
 export interface AgentRunStore {
+  beginFinalization(record: AgentRunRecord): Promise<AgentRunHeartbeat | null>;
   claimExpiredRun(input: {
     threadId: string;
     ownerToken: string;
     leaseMs: number;
-  }): Promise<AgentRunRecord | null>;
+  }): Promise<(AgentRunRecord & AgentRunHeartbeat) | null>;
   startRun(input: {
+    canonicalThreadId?: string;
     threadId: string;
     runId: string;
     agentId: string;
@@ -76,10 +83,9 @@ export interface AgentRunStore {
   ): Promise<StoredAgentEvent[]>;
   deleteThreadHistory(
     threadId: string,
+    canonical?: CanonicalThreadDeletion,
   ): Promise<DeleteAgentThreadHistoryResult>;
 }
-
-type RawQuery = typeof rawQuery;
 
 function decodeEvent(value: unknown): BaseEvent {
   const decoded = typeof value === "string" ? JSON.parse(value) : value;
@@ -97,22 +103,39 @@ function decodeEvent(value: unknown): BaseEvent {
  * by the reviewed database migrations; runtime requests perform DML only.
  */
 export class PostgresAgentRunStore implements AgentRunStore {
-  constructor(private readonly query: RawQuery = rawQuery) {}
+  constructor(private readonly database = pool) {}
+
+  // Serialize the last accepted stop with the terminal disposition. The owner
+  // keeps its lease while terminal events and any pending memory work settle.
+  async beginFinalization(record: AgentRunRecord): Promise<AgentRunHeartbeat | null> {
+    const result = await this.database.query<{ stop_requested: boolean }>(
+      `UPDATE mastra.ag_ui_runs
+          SET status = 'finalizing',
+              updated_at = CURRENT_TIMESTAMP
+        WHERE id = $1::bigint
+          AND owner_token = $2::uuid
+          AND status = 'running'
+      RETURNING stop_requested`,
+      [record.id, record.ownerToken],
+    );
+    const row = result.rows[0];
+    return row ? { stopRequested: row.stop_requested } : null;
+  }
 
   async claimExpiredRun(input: {
     threadId: string;
     ownerToken: string;
     leaseMs: number;
-  }): Promise<AgentRunRecord | null> {
-    const result = await this.query<{
+  }): Promise<(AgentRunRecord & AgentRunHeartbeat) | null> {
+    const result = await this.database.query<{
       id: string;
       run_id: string;
       owner_token: string;
+      stop_requested: boolean;
     }>(
       `UPDATE mastra.ag_ui_runs
           SET status = 'finalizing',
               owner_token = $2::uuid,
-              stop_requested = false,
               lease_expires_at = CURRENT_TIMESTAMP + ($3::double precision * INTERVAL '1 millisecond'),
               updated_at = CURRENT_TIMESTAMP
         WHERE id = (
@@ -125,23 +148,29 @@ export class PostgresAgentRunStore implements AgentRunStore {
            LIMIT 1
            FOR UPDATE SKIP LOCKED
         )
-      RETURNING id::text, run_id, owner_token::text`,
+      RETURNING id::text, run_id, owner_token::text, stop_requested`,
       [input.threadId, input.ownerToken, input.leaseMs],
     );
     const row = result.rows[0];
     return row
-      ? { id: row.id, runId: row.run_id, ownerToken: row.owner_token }
+      ? {
+          id: row.id,
+          runId: row.run_id,
+          ownerToken: row.owner_token,
+          stopRequested: row.stop_requested,
+        }
       : null;
   }
 
   async startRun(input: {
+    canonicalThreadId?: string;
     threadId: string;
     runId: string;
     agentId: string;
     ownerToken: string;
     leaseMs: number;
   }): Promise<StartedAgentRun | null> {
-    const result = await this.query<{
+    const result = await this.database.query<{
       id: string;
       run_id: string;
       owner_token: string;
@@ -169,6 +198,8 @@ export class PostgresAgentRunStore implements AgentRunStore {
               'running',
               $4::uuid,
               CURRENT_TIMESTAMP + ($5::double precision * INTERVAL '1 millisecond')
+        WHERE pg_try_advisory_xact_lock(hashtextextended($1, 0))
+          AND pg_try_advisory_xact_lock_shared(hashtextextended($6, 1))
        ON CONFLICT DO NOTHING
        RETURNING id::text, run_id, owner_token::text, parent_run_id`,
       [
@@ -177,6 +208,7 @@ export class PostgresAgentRunStore implements AgentRunStore {
         input.agentId,
         input.ownerToken,
         input.leaseMs,
+        input.canonicalThreadId ?? input.threadId,
       ],
     );
     const row = result.rows[0];
@@ -196,7 +228,7 @@ export class PostgresAgentRunStore implements AgentRunStore {
     sequence: number;
     event: BaseEvent;
   }): Promise<boolean> {
-    const result = await this.query<{ id: string }>(
+    const result = await this.database.query<{ id: string }>(
       `INSERT INTO mastra.ag_ui_events (run_id, sequence, event)
        SELECT id, $3, $4::jsonb
          FROM mastra.ag_ui_runs
@@ -220,13 +252,13 @@ export class PostgresAgentRunStore implements AgentRunStore {
     ownerToken: string;
     leaseMs: number;
   }): Promise<AgentRunHeartbeat | null> {
-    const result = await this.query<{ stop_requested: boolean }>(
+    const result = await this.database.query<{ stop_requested: boolean }>(
       `UPDATE mastra.ag_ui_runs
           SET lease_expires_at = CURRENT_TIMESTAMP + ($3::double precision * INTERVAL '1 millisecond'),
               updated_at = CURRENT_TIMESTAMP
         WHERE id = $1::bigint
           AND owner_token = $2::uuid
-          AND status = 'running'
+          AND status IN ('running', 'finalizing')
       RETURNING stop_requested`,
       [input.runRecordId, input.ownerToken, input.leaseMs],
     );
@@ -240,7 +272,7 @@ export class PostgresAgentRunStore implements AgentRunStore {
     expectedStatus: "running" | "finalizing";
     status: Exclude<AgentRunStatus, "running" | "finalizing">;
   }): Promise<boolean> {
-    const result = await this.query<{ id: string }>(
+    const result = await this.database.query<{ id: string }>(
       `UPDATE mastra.ag_ui_runs
           SET status = $4,
               stop_requested = false,
@@ -264,7 +296,7 @@ export class PostgresAgentRunStore implements AgentRunStore {
     threadId: string;
     runId?: string;
   }): Promise<{ runId: string } | null> {
-    const result = await this.query<{ run_id: string }>(
+    const result = await this.database.query<{ run_id: string }>(
       `UPDATE mastra.ag_ui_runs
           SET stop_requested = true,
               updated_at = CURRENT_TIMESTAMP
@@ -281,7 +313,7 @@ export class PostgresAgentRunStore implements AgentRunStore {
   }
 
   async findActiveRun(threadId: string): Promise<{ runId: string } | null> {
-    const result = await this.query<{ run_id: string }>(
+    const result = await this.database.query<{ run_id: string }>(
       `SELECT run_id
          FROM mastra.ag_ui_runs
         WHERE thread_id = $1
@@ -296,7 +328,7 @@ export class PostgresAgentRunStore implements AgentRunStore {
   }
 
   async loadRunEvents(runRecordId: string): Promise<StoredAgentEvent[]> {
-    const result = await this.query<{
+    const result = await this.database.query<{
       id: string;
       sequence: number;
       event: unknown;
@@ -318,7 +350,7 @@ export class PostgresAgentRunStore implements AgentRunStore {
     threadId: string,
     afterEventId?: string,
   ): Promise<StoredAgentEvent[]> {
-    const result = await this.query<{
+    const result = await this.database.query<{
       id: string;
       sequence: number;
       event: unknown;
@@ -338,37 +370,69 @@ export class PostgresAgentRunStore implements AgentRunStore {
     }));
   }
 
+  // Mastra's public deleteThread uses a separate connection from the shared writer pool.
+  // Queue outside PostgreSQL so simultaneous deletions leave connections for SDK calls.
+  private deletionSlots = 0;
+  private deletionWaiters: (() => void)[] = [];
+
   async deleteThreadHistory(
     threadId: string,
+    canonical?: CanonicalThreadDeletion,
   ): Promise<DeleteAgentThreadHistoryResult> {
-    const result = await this.query<{
-      active: boolean;
-      deleted_run_count: number;
-    }>(
-      `WITH active_run AS (
-         SELECT EXISTS (
-           SELECT 1
-             FROM mastra.ag_ui_runs
-            WHERE thread_id = $1
-              AND status IN ('running', 'finalizing')
-              AND lease_expires_at > CURRENT_TIMESTAMP
-         ) AS active
-       ), deleted_runs AS (
-         DELETE FROM mastra.ag_ui_runs AS run_row
-          USING active_run
-          WHERE run_row.thread_id = $1
-            AND active_run.active = false
-         RETURNING run_row.id
-       )
-       SELECT active_run.active,
-              (SELECT COUNT(*)::integer FROM deleted_runs) AS deleted_run_count
-         FROM active_run`,
-      [threadId],
-    );
-    const row = result.rows[0];
-    return {
-      active: row?.active ?? false,
-      deletedRunCount: row?.deleted_run_count ?? 0,
-    };
+    if (this.deletionSlots === 2) {
+      await new Promise<void>((resolve) => this.deletionWaiters.push(resolve));
+    } else {
+      this.deletionSlots++;
+    }
+    try {
+      return await this.deleteLockedThread(threadId, canonical);
+    } finally {
+      const next = this.deletionWaiters.shift();
+      if (next) next();
+      else this.deletionSlots--;
+    }
+  }
+
+  private async deleteLockedThread(
+    threadId: string,
+    canonical?: CanonicalThreadDeletion,
+  ): Promise<DeleteAgentThreadHistoryResult> {
+    const client = await this.database.connect();
+    try {
+      await client.query("BEGIN");
+      // Serialize new runs on this thread with deleting replay + canonical conversation state.
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [threadId]);
+      if (canonical) {
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 1))", [
+          canonical.threadId,
+        ]);
+      }
+      const active = await client.query(
+        `SELECT 1
+           FROM mastra.ag_ui_runs
+          WHERE thread_id = $1
+            AND status IN ('running', 'finalizing')
+            AND lease_expires_at > CURRENT_TIMESTAMP
+          LIMIT 1`,
+        [threadId],
+      );
+      if (active.rowCount) {
+        await client.query("COMMIT");
+        return { active: true, deletedRunCount: 0 };
+      }
+
+      const deleted = await client.query(
+        "DELETE FROM mastra.ag_ui_runs WHERE thread_id = $1",
+        [threadId],
+      );
+      await canonical?.remove();
+      await client.query("COMMIT");
+      return { active: false, deletedRunCount: deleted.rowCount ?? 0 };
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 }

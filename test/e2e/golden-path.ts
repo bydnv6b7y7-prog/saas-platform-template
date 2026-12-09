@@ -41,6 +41,51 @@ const TINY_JPEG = "/9j/4AAQSkZJRgABAQAASABIAAD/4QB0RXhpZgAATU0AKgAAAAgABAEaAAUAA
 
 export type StepResult = { step: string; status: "passed" | "failed" | "skipped"; ms: number; detail?: string };
 
+export async function checkAssistantReadiness(apiUrl: string, db: Bun.SQL) {
+  const check = async (expectedReady: boolean) => {
+    const response = await fetch(`${apiUrl}/readyz`);
+    const body = (await response.json()) as {
+      status: string;
+      copilot: { schema: boolean };
+    };
+    if (
+      response.status !== (expectedReady ? 200 : 503) ||
+      body.status !== (expectedReady ? "ready" : "not_ready") ||
+      body.copilot.schema !== expectedReady
+    ) {
+      throw new Error(
+        `Unexpected /readyz response: ${response.status} ${body.status}, copilot.schema=${body.copilot.schema}`,
+      );
+    }
+  };
+  // Independently exercise dependencies of start, replay, memory, and storage.
+  // Rename and restore the original relation so its rows and constraints survive the fault.
+  await check(true);
+  const failures: string[] = [];
+  for (const qualifiedName of [
+    "mastra.mastra_threads",
+    "mastra.mastra_messages",
+    "mastra.mastra_observational_memory",
+    "mastra.ag_ui_runs",
+    "mastra.ag_ui_events",
+    "public.stored_object",
+  ]) {
+    const [schema, table] = qualifiedName.split(".");
+    await db.unsafe(`ALTER TABLE ${qualifiedName} RENAME TO e2e_hidden_relation`);
+    try {
+      await check(false);
+      const live = await fetch(`${apiUrl}/livez`);
+      if (live.status !== 200) throw new Error(`/livez returned ${live.status}`);
+    } catch (error) {
+      failures.push(`${qualifiedName}: ${String(error)}`);
+    } finally {
+      await db.unsafe(`ALTER TABLE ${schema}.e2e_hidden_relation RENAME TO ${table}`);
+    }
+    await check(true);
+  }
+  if (failures.length) throw new Error(failures.join("\n"));
+}
+
 /** Sign-up with an emailed code, the assistant, a feedback screenshot through object storage, Admin, and billing. */
 export async function runGoldenPath(config: GoldenPathConfig): Promise<StepResult[]> {
   const results: StepResult[] = [];

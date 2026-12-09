@@ -106,11 +106,51 @@ export function createUserObjectStore(database: typeof db, storage: ObjectStorag
       return row ? storage.presignDownload(row.objectKey, purpose.viewSeconds) : null;
     },
 
+    /** Reads full bytes of a confirmed object belonging to this user and purpose, or `null`. */
+    async read(userId: string, purpose: UserStoragePurpose, id: string) {
+      if (!storage) return null;
+      const [row] = await database.select({
+        id: storedObject.id,
+        objectKey: storedObject.objectKey,
+        contentType: storedObject.contentType,
+        byteLength: storedObject.byteLength,
+      }).from(storedObject).where(and(
+        eq(storedObject.id, id),
+        eq(storedObject.userId, userId),
+        eq(storedObject.purpose, purpose.name),
+        isNotNull(storedObject.confirmedAt),
+        isNull(storedObject.releasedAt),
+      ));
+      if (!row) return null;
+      const stored = await storage.read(row.objectKey);
+      if (!stored) return null;
+      return {
+        id: row.id,
+        bytes: stored.bytes,
+        contentType: row.contentType,
+        byteLength: row.byteLength,
+      };
+    },
+
     /** Marks objects for deletion; pass the caller's transaction so the release commits with whatever stopped using them. */
     async release(ids: string[], executor: Executor = database) {
       if (ids.length === 0) return;
       await executor.update(storedObject).set({ releasedAt: now() })
         .where(and(inArray(storedObject.id, ids), isNull(storedObject.releasedAt)));
+    },
+
+    /** Marks only objects owned by `userId` under `purpose` for deletion; ignores foreign or already-released IDs. */
+    async releaseOwned(userId: string, purpose: UserStoragePurpose, ids: string[], executor: Executor = database) {
+      if (ids.length === 0) return 0;
+      const released = await executor.update(storedObject).set({ releasedAt: now() })
+        .where(and(
+          inArray(storedObject.id, ids),
+          eq(storedObject.userId, userId),
+          eq(storedObject.purpose, purpose.name),
+          isNull(storedObject.releasedAt),
+        ))
+        .returning({ id: storedObject.id });
+      return released.length;
     },
 
     /**

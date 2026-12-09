@@ -14,6 +14,8 @@ export interface ObjectStorage {
   head(key: string): Promise<{ size: number; contentType: string | null } | null>;
   /** The object's first `count` bytes, or `null` when there is none. */
   readPrefix(key: string, count: number): Promise<Uint8Array | null>;
+  /** Full stored object bytes and content-type, or `null` when there is none. */
+  read(key: string): Promise<{ bytes: Uint8Array; contentType: string | null } | null>;
   /** A link that shows the object for `expiresIn` seconds. */
   presignDownload(key: string, expiresIn: number): Promise<string>;
   /** Removes the object; removing one that is already gone succeeds. */
@@ -105,6 +107,15 @@ export function createObjectStorage(config: Extract<ObjectStorageConfiguration, 
       if (response.status === 404) return null;
       if (!response.ok) throw new ObjectStorageError("read", response.status);
       return new Uint8Array(await response.arrayBuffer()).slice(0, count);
+    },
+    async read(key) {
+      const response = await client.fetch(objectUrl(key).toString());
+      if (response.status === 404) return null;
+      if (!response.ok) throw new ObjectStorageError("read", response.status);
+      return {
+        bytes: new Uint8Array(await response.arrayBuffer()),
+        contentType: response.headers.get("content-type"),
+      };
     },
     async presignDownload(key, expiresIn) {
       return presign(key, expiresIn);

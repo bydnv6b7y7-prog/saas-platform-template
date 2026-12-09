@@ -1,5 +1,6 @@
 import { auth } from "@northwind/auth";
 import { normalizeAssistantThreadTitle } from "@northwind/api/assistant";
+import { pool } from "@northwind/db";
 import type { RequestContext } from "@mastra/core/request-context";
 import { Hono } from "hono";
 import { ZodError, z } from "zod";
@@ -8,6 +9,7 @@ import { captureRequestError } from "../logging";
 import { agUiAgentRunner } from "./agent-runner";
 import { ASSISTANT_AGENT_ID } from "@northwind/product/assistant-contracts";
 import { mastra } from "./index";
+import { renameOwnedThread } from "./rename-owned-thread";
 import {
   createUserRequestContext,
   type AssistantRequestContext,
@@ -20,7 +22,7 @@ type AssistantSession = {
   };
 };
 
-type AssistantThreadRecord = {
+export type AssistantThreadRecord = {
   id: string;
   title?: string | null;
   resourceId: string;
@@ -54,11 +56,6 @@ export type AssistantThreadMemory = {
     threadId: string;
     resourceId?: string;
   }) => Promise<AssistantThreadRecord | null>;
-  updateThread: (input: {
-    id: string;
-    title: string;
-    metadata?: unknown;
-  }) => Promise<AssistantThreadRecord>;
   deleteThread: (threadId: string) => Promise<void>;
 };
 
@@ -67,11 +64,19 @@ export type AssistantThreadRouteDeps = {
   getMemory: (
     requestContext: AssistantRequestContext,
   ) => Promise<AssistantThreadMemory | null>;
+  renameOwnedThread: (input: {
+    id: string;
+    userId: string;
+    title: string;
+  }) => Promise<AssistantThreadRecord | null>;
   deleteReplayHistory: (
     userId: string,
     threadId: string,
+    remove: () => Promise<void>,
   ) => Promise<{ active: boolean; deletedRunCount: number }>;
 };
+
+const threadOwnerChanged = Symbol("thread owner changed during deletion");
 
 const threadsQuerySchema = z.object({
   page: z.coerce.number().int().min(0).default(0),
@@ -117,15 +122,18 @@ const defaultDeps: AssistantThreadRouteDeps = {
       .getMemory({ requestContext: requestContext as RequestContext });
     return memory as unknown as AssistantThreadMemory | null;
   },
-  deleteReplayHistory: (userId, threadId) =>
+  renameOwnedThread: (input) => renameOwnedThread(pool, input),
+  deleteReplayHistory: (userId, threadId, remove) =>
     agUiAgentRunner.deleteThreadHistory(
       scopedAssistantThreadId(userId, threadId),
+      { threadId, remove },
     ),
 };
 
 export function createAssistantThreadApp(
-  deps: AssistantThreadRouteDeps = defaultDeps,
+  overrides: Partial<AssistantThreadRouteDeps> = {},
 ) {
+  const deps: AssistantThreadRouteDeps = { ...defaultDeps, ...overrides };
   const app = new Hono<AssistantThreadEnv>();
 
   app.use("/api/assistant/*", async (c, next) => {
@@ -187,24 +195,14 @@ export function createAssistantThreadApp(
       const threadId = threadIdSchema.parse(c.req.param("threadId"));
       const body = await c.req.json().catch(() => ({}));
       const input = updateThreadSchema.parse(body);
-      const memory = await deps.getMemory(createUserRequestContext(userId));
-      if (!memory) {
-        return errorResponse(503, "memory_unavailable", "Assistant history is unavailable.");
-      }
-
-      const current = await memory.getThreadById({
-        threadId,
-        resourceId: userId,
+      const updated = await deps.renameOwnedThread({
+        id: threadId,
+        userId,
+        title: input.title,
       });
-      if (!current || current.resourceId !== userId) {
+      if (!updated) {
         return errorResponse(404, "thread_not_found", "Conversation not found.");
       }
-
-      const updated = await memory.updateThread({
-        id: threadId,
-        title: input.title,
-        metadata: current.metadata,
-      });
       return c.json(sanitizeAssistantThread(updated));
     } catch (error) {
       if (error instanceof ZodError) {
@@ -225,17 +223,21 @@ export function createAssistantThreadApp(
         return errorResponse(503, "memory_unavailable", "Assistant history is unavailable.");
       }
 
-      const current = await memory.getThreadById({
-        threadId,
-        resourceId: userId,
-      });
+      // A scoped SDK lookup returns null for both a missing thread and a
+      // foreign thread. Only the former permits orphaned replay cleanup.
+      const current = await memory.getThreadById({ threadId });
       if (current && current.resourceId !== userId) {
         return errorResponse(404, "thread_not_found", "Conversation not found.");
       }
 
-      // Delete the derived AG-UI replay projection first. If Mastra deletion
-      // then fails, a retry can still find and remove the canonical thread.
-      const replay = await deps.deleteReplayHistory(userId, threadId);
+      let removedCanonical = false;
+      const replay = await deps.deleteReplayHistory(userId, threadId, async () => {
+        const locked = await memory.getThreadById({ threadId });
+        if (!locked) return;
+        if (locked.resourceId !== userId) throw threadOwnerChanged;
+        await memory.deleteThread(threadId);
+        removedCanonical = true;
+      });
       if (replay.active) {
         return errorResponse(
           409,
@@ -243,13 +245,15 @@ export function createAssistantThreadApp(
           "Wait for the current answer to finish before deleting this conversation.",
         );
       }
-      if (!current && replay.deletedRunCount === 0) {
+      if (!removedCanonical && replay.deletedRunCount === 0) {
         return errorResponse(404, "thread_not_found", "Conversation not found.");
       }
-      if (current) await memory.deleteThread(threadId);
 
       return c.body(null, 204);
     } catch (error) {
+      if (error === threadOwnerChanged) {
+        return errorResponse(404, "thread_not_found", "Conversation not found.");
+      }
       if (error instanceof ZodError) {
         return errorResponse(400, "invalid_request", "Conversation ID is invalid.");
       }

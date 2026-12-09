@@ -33,6 +33,10 @@ class MemoryStorage implements ObjectStorage {
     return object ? { size: object.bytes.length, contentType: object.contentType } : null;
   }
   async readPrefix(key: string, count: number) { return this.objects.get(key)?.bytes.slice(0, count) ?? null; }
+  async read(key: string) {
+    const object = this.objects.get(key);
+    return object ? { bytes: object.bytes, contentType: object.contentType } : null;
+  }
   async presignDownload(key: string) { return `memory://${key}?view`; }
   async delete(key: string) { this.objects.delete(key); }
 }
@@ -109,11 +113,27 @@ const png = (length: number) => {
     expect(await store.confirm("alice", purpose, ticket.id)).toEqual({ id: ticket.id, contentType: "image/png", byteLength: 100 });
     expect(await store.viewUrl("alice", purpose, ticket.id)).toStartWith("memory://test-attachment/");
     expect(await store.viewUrl("bob", purpose, ticket.id)).toBeNull();
+    expect(await store.read("alice", purpose, ticket.id)).toMatchObject({ id: ticket.id, contentType: "image/png", byteLength: 100 });
+    expect(await store.read("bob", purpose, ticket.id)).toBeNull();
+    expect(await store.read("alice", { ...purpose, name: "other" }, ticket.id)).toBeNull();
 
     // Right type and size, wrong bytes: never confirmed.
     const forged = await store.reserve({ userId: "bob", plan: "free", purpose, contentType: "image/png", byteLength: 4 });
     expect(storage.put(forged.url, new Uint8Array([1, 2, 3, 4]), "image/png")).toBe(200);
     expect(await store.confirm("bob", purpose, forged.id)).toBeNull();
+    expect(await store.read("bob", purpose, forged.id)).toBeNull();
+  });
+
+  test("releaseOwned only releases confirmed or pending objects owned by the caller and purpose", async () => {
+    const aliceObj = await upload("alice", 100);
+    await store.confirm("alice", purpose, aliceObj.id);
+    const bobObj = await upload("bob", 100);
+    await store.confirm("bob", purpose, bobObj.id);
+
+    expect(await store.releaseOwned("alice", purpose, [aliceObj.id, bobObj.id])).toBe(1);
+    expect(await store.read("alice", purpose, aliceObj.id)).toBeNull();
+    expect(await store.read("bob", purpose, bobObj.id)).not.toBeNull();
+    expect(await store.releaseOwned("alice", purpose, [aliceObj.id])).toBe(0);
   });
 
   test("released, orphaned by account deletion, or never confirmed: the clean-up deletes object and row", async () => {

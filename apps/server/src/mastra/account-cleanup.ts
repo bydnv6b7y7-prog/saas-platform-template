@@ -19,6 +19,7 @@ type AssistantHistoryMemory = {
     page: number;
     perPage: number | false;
   }) => Promise<{ threads: { id: string }[] }>;
+  getThreadById: (input: { threadId: string }) => Promise<{ resourceId: string } | null>;
   deleteThread: (threadId: string) => Promise<void>;
 };
 
@@ -64,19 +65,35 @@ async function deleteAssistantHistory(userId: string): Promise<void> {
   const failures: string[] = [];
   for (const thread of threads) {
     try {
-      await agUiAgentRunner.deleteThreadHistory(
+      const replay = await agUiAgentRunner.deleteThreadHistory(
         scopedAssistantThreadId(userId, thread.id),
+        {
+          threadId: thread.id,
+          remove: async () => {
+            const locked = await memory.getThreadById({ threadId: thread.id });
+            if (locked && locked.resourceId !== userId) return;
+            if (locked) await memory.deleteThread(thread.id);
+            await pool.query(
+              `DELETE FROM mastra.mastra_thread_state WHERE "threadId" = $1`,
+              [thread.id],
+            );
+          },
+        },
       );
-      await memory.deleteThread(thread.id);
-      if (observationalMemory) {
-        await observationalMemory.clearObservationalMemory(thread.id, userId);
-      }
+      if (replay.active) throw new Error("Assistant conversation is still running.");
     } catch (error) {
       failures.push(thread.id);
       logError("assistant_account_cleanup_thread_failed", error, {
         threadId: thread.id,
       });
     }
+  }
+
+  // Keep shared resources available to any thread whose live run blocked cleanup.
+  if (failures.length > 0) {
+    throw new Error(
+      `${failures.length} assistant conversation(s) could not be fully deleted`,
+    );
   }
 
   try {
@@ -87,20 +104,8 @@ async function deleteAssistantHistory(userId: string): Promise<void> {
     logError("assistant_account_cleanup_resource_memory_failed", error);
   }
 
-  if (threads.length > 0) {
-    await pool.query(
-      `DELETE FROM mastra.mastra_thread_state WHERE "threadId" = ANY($1::text[])`,
-      [threads.map((thread) => thread.id)],
-    );
-  }
   // Resource-scoped working memory has no delete API in this Mastra version.
   await pool.query(`DELETE FROM mastra.mastra_resources WHERE id = $1`, [userId]);
-
-  if (failures.length > 0) {
-    throw new Error(
-      `${failures.length} assistant conversation(s) could not be fully deleted`,
-    );
-  }
 
   logInfo("assistant_account_cleanup_completed", {
     threadCount: threads.length,

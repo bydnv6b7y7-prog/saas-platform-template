@@ -28,7 +28,6 @@ function memoryStub(
       hasMore: false,
     }),
     getThreadById: async () => ownThread,
-    updateThread: async ({ title }) => ({ ...ownThread, title }),
     deleteThread: async () => undefined,
     ...overrides,
   };
@@ -38,10 +37,17 @@ function appWith(overrides: Partial<AssistantThreadRouteDeps> = {}) {
   return createAssistantThreadApp({
     getSession: async () => ({ user: { id: "user-1" } }),
     getMemory: async () => memoryStub(),
-    deleteReplayHistory: async () => ({
-      active: false,
-      deletedRunCount: 0,
-    }),
+    renameOwnedThread: async ({ id, userId, title }) =>
+      id === ownThread.id && userId === ownThread.resourceId
+        ? { ...ownThread, title }
+        : null,
+    deleteReplayHistory: async (_userId, _threadId, remove) => {
+      await remove();
+      return {
+        active: false,
+        deletedRunCount: 0,
+      };
+    },
     ...overrides,
   });
 }
@@ -133,20 +139,12 @@ describe("assistant thread routes", () => {
   });
 
   it("returns 404 instead of exposing a thread owned by another user", async () => {
-    let updated = false;
+    let renameInput: { id: string; userId: string; title: string } | null = null;
     const app = appWith({
-      getMemory: async () =>
-        memoryStub({
-          getThreadById: async () => ({
-            ...ownThread,
-            id: "thread-other",
-            resourceId: "user-2",
-          }),
-          updateThread: async (input) => {
-            updated = true;
-            return { ...ownThread, ...input };
-          },
-        }),
+      renameOwnedThread: async (input) => {
+        renameInput = input;
+        return null;
+      },
     });
 
     const response = await app.request(
@@ -159,20 +157,21 @@ describe("assistant thread routes", () => {
     );
 
     expect(response.status).toBe(404);
-    expect(updated).toBe(false);
+    expect(renameInput).toEqual({
+      id: "thread-other",
+      userId: "user-1",
+      title: "Do not update",
+    });
   });
 
-  it("validates and updates a title without replacing metadata", async () => {
-    let updateInput: Parameters<AssistantThreadMemory["updateThread"]>[0] | null =
+  it("validates and updates an owned title atomically", async () => {
+    let updateInput: { id: string; userId: string; title: string } | null =
       null;
     const app = appWith({
-      getMemory: async () =>
-        memoryStub({
-          updateThread: async (input) => {
-            updateInput = input;
-            return { ...ownThread, title: input.title };
-          },
-        }),
+      renameOwnedThread: async (input) => {
+        updateInput = input;
+        return { ...ownThread, title: input.title };
+      },
     });
 
     const response = await app.request(
@@ -187,8 +186,8 @@ describe("assistant thread routes", () => {
     expect(response.status).toBe(200);
     expect(updateInput).toEqual({
       id: "thread-own",
+      userId: "user-1",
       title: "Finance movers",
-      metadata: { internal: true },
     });
     expect(await response.json()).toMatchObject({ title: "Finance movers" });
   });
@@ -196,13 +195,10 @@ describe("assistant thread routes", () => {
   it("rejects an empty title", async () => {
     let updated = false;
     const app = appWith({
-      getMemory: async () =>
-        memoryStub({
-          updateThread: async (input) => {
-            updated = true;
-            return { ...ownThread, ...input };
-          },
-        }),
+      renameOwnedThread: async (input) => {
+        updated = true;
+        return { ...ownThread, title: input.title };
+      },
     });
 
     const response = await app.request(
@@ -218,21 +214,22 @@ describe("assistant thread routes", () => {
     expect(updated).toBe(false);
   });
 
-  it("deletes the owner-scoped replay projection and canonical thread", async () => {
+  it("deletes the owner-scoped replay projection and canonical thread under one lock", async () => {
     const operations: string[] = [];
     const app = appWith({
       getMemory: async () =>
         memoryStub({
           getThreadById: async ({ threadId, resourceId }) => {
-            operations.push(`lookup:${resourceId}:${threadId}`);
+            operations.push(`lookup:${resourceId ?? "unscoped"}:${threadId}`);
             return ownThread;
           },
           deleteThread: async (threadId) => {
             operations.push(`memory:${threadId}`);
           },
         }),
-      deleteReplayHistory: async (userId, threadId) => {
+      deleteReplayHistory: async (userId, threadId, remove) => {
         operations.push(`replay:${userId}:${threadId}`);
+        await remove();
         return { active: false, deletedRunCount: 2 };
       },
     });
@@ -244,11 +241,41 @@ describe("assistant thread routes", () => {
 
     expect(response.status).toBe(204);
     expect(operations).toEqual([
-      "lookup:user-1:thread-own",
+      "lookup:unscoped:thread-own",
       "replay:user-1:thread-own",
+      "lookup:unscoped:thread-own",
       "memory:thread-own",
     ]);
     expect(await response.text()).toBe("");
+  });
+
+  it("aborts deletion if thread ownership changes before the lock is acquired", async () => {
+    let lookups = 0;
+    let memoryDeleted = false;
+    const app = appWith({
+      getMemory: async () =>
+        memoryStub({
+          getThreadById: async () => {
+            lookups += 1;
+            return lookups === 1 ? ownThread : { ...ownThread, resourceId: "user-2" };
+          },
+          deleteThread: async () => {
+            memoryDeleted = true;
+          },
+        }),
+      deleteReplayHistory: async (_userId, _threadId, remove) => {
+        await remove();
+        return { active: false, deletedRunCount: 1 };
+      },
+    });
+
+    const response = await app.request(
+      "http://localhost/api/assistant/threads/thread-own",
+      { method: "DELETE" },
+    );
+
+    expect(response.status).toBe(404);
+    expect(memoryDeleted).toBe(false);
   });
 
   it("does not delete a conversation owned by another user", async () => {

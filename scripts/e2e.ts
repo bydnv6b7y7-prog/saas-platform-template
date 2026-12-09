@@ -13,7 +13,7 @@
 import { mkdir, rm } from "node:fs/promises";
 import { parseArgs } from "node:util";
 
-import { runGoldenPath, type StepResult } from "../test/e2e/golden-path";
+import { checkAssistantReadiness, runGoldenPath, type StepResult } from "../test/e2e/golden-path";
 import { productE2E } from "../packages/product/e2e";
 import { startMockLlm } from "../test/e2e/mock-llm";
 import { buildE2EComposeConfig, resolveServicePort } from "./e2e-runtime";
@@ -201,6 +201,15 @@ try {
     await waitFor(`${webUrl}/version.json`);
     const ready = await fetch(`${apiUrl}/readyz`).then((response) => response.json() as Promise<{ status?: string }>);
     if (ready.status !== "ready") throw new Error(`API is not ready: ${JSON.stringify(ready)}`);
+  });
+
+  await phase("assistant readiness reflects missing run storage", async () => {
+    const db = new Bun.SQL(databaseUrl);
+    try {
+      await checkAssistantReadiness(apiUrl, db);
+    } finally {
+      await db.close();
+    }
   });
 
   console.log("• browser golden path");
