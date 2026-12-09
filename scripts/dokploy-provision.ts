@@ -38,7 +38,12 @@ import { stripeSecretMode } from "@northwind/env/stripe";
 import { productDeployment } from "@northwind/product/deployment";
 import { cloudflareEmailKeys, readCloudflareEmailConfiguration } from "@northwind/env/email";
 import { appStoreDeploymentLines } from "@northwind/env/app-store-deployment";
-import { mergeEnvLines, parseDeployPolicy, setEnvFileValue } from "./deploy-config";
+import {
+  mergeEnvLines,
+  parseDeployPolicy,
+  resolveProductionProvisionEnv,
+  setEnvFileValue,
+} from "./deploy-config";
 
 const ENV_FILE = new URL("../.env.dokploy.local", import.meta.url).pathname;
 dotenv.config({ path: ENV_FILE });
@@ -325,22 +330,17 @@ async function main() {
     .map((userId) => userId.trim())
     .filter(Boolean);
   const adminUserIds = [...new Set(adminUserIdList)].join(",");
-  const configuredCopilotProvider = (
-    process.env.COPILOT_MODEL_PROVIDER ??
-    localEnv.COPILOT_MODEL_PROVIDER ??
-    "openai-compatible"
-  ).trim();
-  const copilotModel = (
-    process.env.COPILOT_MODEL ?? localEnv.COPILOT_MODEL ?? ""
-  ).trim();
-  const deepseekApiKey =
-    process.env.DEEPSEEK_API_KEY ?? localEnv.DEEPSEEK_API_KEY ?? "";
-  const openrouterApiKey =
-    process.env.OPENROUTER_API_KEY ?? localEnv.OPENROUTER_API_KEY ?? "";
-  const llmApiKey = process.env.LLM_API_KEY ?? localEnv.LLM_API_KEY ?? "";
-  const llmBaseUrl = process.env.LLM_BASE_URL ?? localEnv.LLM_BASE_URL ?? "";
-  const llmModel = process.env.LLM_MODEL ?? localEnv.LLM_MODEL ?? "";
-  let betterAuthSecret = deployEnv.BETTER_AUTH_SECRET?.trim() ?? "";
+  // Production secrets & AI provider credentials come strictly from .env.dokploy.local / process.env,
+  // never silently inherited from local apps/server/.env.
+  const prodSettings = resolveProductionProvisionEnv(process.env, localEnv);
+  const configuredCopilotProvider = prodSettings.copilotModelProvider;
+  const copilotModel = prodSettings.copilotModel;
+  const deepseekApiKey = prodSettings.deepseekApiKey;
+  const openrouterApiKey = prodSettings.openrouterApiKey;
+  const llmApiKey = prodSettings.llmApiKey;
+  const llmBaseUrl = prodSettings.llmBaseUrl;
+  const llmModel = prodSettings.llmModel;
+  let betterAuthSecret = prodSettings.betterAuthSecret;
   if (!betterAuthSecret) {
     const crypto = await import("node:crypto");
     betterAuthSecret = crypto.randomBytes(32).toString("base64url");
@@ -498,12 +498,12 @@ async function main() {
     `CORS_ORIGIN=${VITE_WEB_URL}`,
     `ADMIN_USER_IDS=${adminUserIds}`,
     `DEPLOY_STAGE=${POLICY.stage}`,
-    `LOG_LEVEL=${localEnv.LOG_LEVEL || "info"}`,
-    `HTTP_LOG_SAMPLE_RATE=${localEnv.HTTP_LOG_SAMPLE_RATE || "0.1"}`,
-    `HTTP_SLOW_REQUEST_MS=${localEnv.HTTP_SLOW_REQUEST_MS || "1000"}`,
-    `MASTRA_TRACE_RETENTION_DAYS=${localEnv.MASTRA_TRACE_RETENTION_DAYS || "14"}`,
-    `ASSISTANT_CONTEXT_TOKEN_LIMIT=${localEnv.ASSISTANT_CONTEXT_TOKEN_LIMIT || "32000"}`,
-    ...(localEnv.METRICS_TOKEN ? [`METRICS_TOKEN=${localEnv.METRICS_TOKEN}`] : []),
+    `LOG_LEVEL=${prodSettings.logLevel}`,
+    `HTTP_LOG_SAMPLE_RATE=${prodSettings.httpLogSampleRate}`,
+    `HTTP_SLOW_REQUEST_MS=${prodSettings.httpSlowRequestMs}`,
+    `MASTRA_TRACE_RETENTION_DAYS=${prodSettings.mastraTraceRetentionDays}`,
+    `ASSISTANT_CONTEXT_TOKEN_LIMIT=${prodSettings.assistantContextTokenLimit}`,
+    ...(prodSettings.metricsToken ? [`METRICS_TOKEN=${prodSettings.metricsToken}`] : []),
     ...productDeployment.serverEnv(process.env, localEnv),
   ];
   // External AI credentials belong only in the API process.

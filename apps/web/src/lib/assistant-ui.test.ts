@@ -24,7 +24,7 @@ import {
   normalizeAssistantThreadTitle,
 } from "./assistant-thread-title";
 
-describe("App Store Copilot run phases", () => {
+describe("Assistant run phases", () => {
   it("tracks concurrent tools and stops showing a loader once text is visible", () => {
     const events = [
       { type: "run-initialized", runId: "run-a" },

@@ -7,15 +7,22 @@
 export {};
 
 const SUITES = [
+  { name: "restore-readiness", file: "packages/db/src/restore-readiness.integration.test.ts", variable: "RESTORE_READINESS_TEST_DATABASE_URL", database: "northwind_restore_readiness_test" },
   { name: "prepaid-wallet", file: "packages/db/src/prepaid.integration.test.ts", variable: "PREPAID_TEST_DATABASE_URL", database: "northwind_prepaid_test" },
   { name: "iap", file: "packages/db/src/iap.integration.test.ts", variable: "IAP_TEST_DATABASE_URL", database: "iap_test" },
   { name: "email-otp", file: "packages/auth/src/email-otp.postgres.test.ts", variable: "EMAIL_OTP_TEST_DATABASE_URL", database: "email_otp_test" },
+  { name: "account-deletion", file: "packages/auth/src/account-deletion.postgres.test.ts", variable: "ACCOUNT_DELETION_TEST_DATABASE_URL", database: "northwind_account_deletion_test" },
   { name: "admin-users", file: "packages/auth/src/admin-users.postgres.test.ts", variable: "ADMIN_USERS_TEST_DATABASE_URL", database: "northwind_admin_users_test" },
   { name: "settings", file: "packages/api/src/operational-settings.integration.test.ts", variable: "OPS_TEST_DATABASE_URL", database: "northwind_config_governance_test" },
   { name: "app-store-admin", file: "packages/api/src/app-store-admin.integration.test.ts", variable: "IAP_ADMIN_TEST_DATABASE_URL", database: "northwind_iap_admin_test" },
   { name: "user-objects", file: "packages/api/src/user-objects.integration.test.ts", variable: "USER_OBJECTS_TEST_DATABASE_URL", database: "northwind_user_objects_test" },
   { name: "app-feedback", file: "apps/server/src/app-client/app-client.integration.test.ts", variable: "APP_FEEDBACK_TEST_DATABASE_URL", database: "northwind_app_feedback_test" },
 ];
+
+if (process.argv.slice(2).join(" ") === "--list") {
+  console.log(JSON.stringify(SUITES.map(({ file, variable }) => ({ file, variable }))));
+  process.exit(0);
+}
 
 const base = process.env.TEST_POSTGRES_URL;
 if (!base) {

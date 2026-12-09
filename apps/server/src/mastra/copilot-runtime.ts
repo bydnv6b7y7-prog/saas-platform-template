@@ -72,7 +72,7 @@ function fail(
 
 function agentsForRequest() {
   const userId = copilotUserContext.getStore();
-  if (!userId) throw fail(401, "unauthorized", "Sign in to use the App Store assistant.");
+  if (!userId) throw fail(401, "unauthorized", `Sign in to use the ${BRAND_NAME} assistant.`);
 
   const requestContext = createUserRequestContext(userId);
 
@@ -174,7 +174,7 @@ export function createCopilotRuntimeApp(
       return fail(503, "auth_unavailable", "Assistant access could not be verified.");
     }
     if (!principal) {
-      return fail(401, "unauthorized", "Sign in to use the App Store assistant.");
+      return fail(401, "unauthorized", `Sign in to use the ${BRAND_NAME} assistant.`);
     }
     const userId = principal.id;
 

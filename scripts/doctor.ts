@@ -10,7 +10,7 @@ import dotenv from "dotenv";
 import { resolve4 } from "node:dns/promises";
 import { existsSync, readFileSync } from "node:fs";
 
-import { parseDeployPolicy } from "./deploy-config";
+import { buildProductionDoctorConfigEnv, parseDeployPolicy } from "./deploy-config";
 import { preflight } from "./storage-cors";
 
 export type Status = "ok" | "warn" | "fail" | "off";
@@ -259,8 +259,8 @@ async function deployChecks(): Promise<Check[]> {
   const section = "Release configuration";
   const env = read(".env.dokploy.local");
   if (!env) return [{ section, name: ".env.dokploy.local", status: "fail", detail: "missing", next: "cp .env.dokploy.example .env.dokploy.local and fill it in" }];
-  // The provisioning script reads development-only fallbacks from apps/server/.env.
-  const merged: Record<string, string | undefined> = { ...(read("apps/server/.env") ?? {}), ...env };
+  const localServerEnv = read("apps/server/.env") ?? {};
+  const prodConfigEnv = buildProductionDoctorConfigEnv(env, localServerEnv);
   const checks: Check[] = [];
   let policy: ReturnType<typeof parseDeployPolicy>;
   try {
@@ -310,12 +310,12 @@ async function deployChecks(): Promise<Check[]> {
   }
 
   const services = "Services";
-  const email = await emailChecks(merged, services, true);
+  const email = await emailChecks(env, services, true);
   checks.push(...email.map((check) => (check.status === "fail" && !policy.required.has("email") && /no sender/.test(check.detail) ? { ...check, status: "off" as const } : check)));
   checks.push(...await stripeChecks(env, services, policy.stage === "production" ? "live" : "test", env.VITE_SERVER_URL, policy.required.has("stripe")));
   checks.push(...await storageChecks(env, services, env.VITE_WEB_URL));
-  checks.push(...await modelChecks(merged, services));
-  checks.push(...configurationChecks(merged, services, env.VITE_SERVER_URL!).filter((check) => check.name !== "BETTER_AUTH_SECRET" || merged.BETTER_AUTH_SECRET));
+  checks.push(...await modelChecks(env, services));
+  checks.push(...configurationChecks(prodConfigEnv, services, env.VITE_SERVER_URL!).filter((check) => check.name !== "BETTER_AUTH_SECRET" || env.BETTER_AUTH_SECRET));
   if (policy.required.has("posthog") && !env.POSTHOG_PROJECT_TOKEN?.trim()) {
     checks.push({ section: services, name: "Analytics (PostHog)", status: "fail", detail: "required by REQUIRED_INTEGRATIONS but not configured" });
   }

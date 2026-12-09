@@ -34,3 +34,49 @@ export function setEnvFileValue(path: string, key: string, value: string): void 
   const pattern = new RegExp(`^${key}=.*$`, "m");
   writeFileSync(path, pattern.test(current) ? current.replace(pattern, () => line) : `${current.trimEnd()}\n${line}\n`);
 }
+
+type EnvRecord = Record<string, string | undefined>;
+
+/**
+ * Resolves production AI, auth secret, and operational settings without silently
+ * inheriting local development credentials from `apps/server/.env`.
+ */
+export function resolveProductionProvisionEnv(productionEnv: EnvRecord, localEnv: EnvRecord) {
+  const prod = (key: string) => productionEnv[key]?.trim() ?? "";
+  const operational = (key: string, fallback: string) =>
+    productionEnv[key]?.trim() || localEnv[key]?.trim() || fallback;
+
+  return {
+    betterAuthSecret: prod("BETTER_AUTH_SECRET"),
+    copilotModelProvider: prod("COPILOT_MODEL_PROVIDER") || "openai-compatible",
+    copilotModel: prod("COPILOT_MODEL"),
+    deepseekApiKey: prod("DEEPSEEK_API_KEY"),
+    openrouterApiKey: prod("OPENROUTER_API_KEY"),
+    llmApiKey: prod("LLM_API_KEY"),
+    llmBaseUrl: prod("LLM_BASE_URL"),
+    llmModel: prod("LLM_MODEL"),
+    metricsToken: prod("METRICS_TOKEN"),
+    logLevel: operational("LOG_LEVEL", "info"),
+    httpLogSampleRate: operational("HTTP_LOG_SAMPLE_RATE", "0.1"),
+    httpSlowRequestMs: operational("HTTP_SLOW_REQUEST_MS", "1000"),
+    mastraTraceRetentionDays: operational("MASTRA_TRACE_RETENTION_DAYS", "14"),
+    assistantContextTokenLimit: operational("ASSISTANT_CONTEXT_TOKEN_LIMIT", "32000"),
+  };
+}
+
+/**
+ * Builds the config-check view for `doctor --deploy`: keeps production-only secrets,
+ * billing flags, and analytics tokens strictly isolated from `apps/server/.env`.
+ */
+export function buildProductionDoctorConfigEnv(productionEnv: EnvRecord, localEnv: EnvRecord): EnvRecord {
+  return {
+    ...localEnv,
+    ...productionEnv,
+    BETTER_AUTH_SECRET: productionEnv.BETTER_AUTH_SECRET,
+    APP_STORE_ENABLED: productionEnv.APP_STORE_ENABLED,
+    APP_STORE_ISSUER_ID: productionEnv.APP_STORE_ISSUER_ID,
+    APP_STORE_KEY_ID: productionEnv.APP_STORE_KEY_ID,
+    APP_STORE_PRIVATE_KEY_BASE64: productionEnv.APP_STORE_PRIVATE_KEY_BASE64,
+    POSTHOG_PROJECT_TOKEN: productionEnv.POSTHOG_PROJECT_TOKEN,
+  };
+}

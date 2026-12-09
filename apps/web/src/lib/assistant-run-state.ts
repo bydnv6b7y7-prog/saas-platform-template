@@ -48,7 +48,7 @@ export const ASSISTANT_RUN_PHASE_LABELS: Record<
 > = {
   understanding: "Understanding request",
   "updating-page": "Updating page",
-  "using-tool": "Working with App Store data",
+  "using-tool": "Running a tool",
   "preparing-answer": "Preparing answer",
   writing: "Writing answer",
 };

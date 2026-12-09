@@ -14,6 +14,27 @@ export function safeRedirectTarget(value: unknown): string | undefined {
   return target;
 }
 
+/**
+ * Preserves pathname + query when redirecting unauthenticated users to `/login`.
+ * TanStack Router `beforeLoad` may provide `location.search` as a parsed object and
+ * `location.href` as a relative URL, so parse with a fallback base origin.
+ */
+export function authReturnTo(location: {
+  pathname: string;
+  search: unknown;
+  href: string;
+}): string {
+  if (typeof location.search === "string") {
+    return safeRedirectTarget(`${location.pathname}${location.search}`) ?? location.pathname;
+  }
+  try {
+    const url = new URL(location.href, "https://return-to.invalid");
+    return safeRedirectTarget(`${url.pathname}${url.search}`) ?? location.pathname;
+  } catch {
+    return location.pathname;
+  }
+}
+
 export function getEmailVerificationCallbackURL(
   redirectTo?: string,
   linkingProvider?: SocialProviderId,
