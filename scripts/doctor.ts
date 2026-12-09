@@ -9,6 +9,7 @@
 import dotenv from "dotenv";
 import { resolve4 } from "node:dns/promises";
 import { existsSync, readFileSync } from "node:fs";
+import { productWorker } from "@northwind/product/deployment-worker";
 
 import { buildProductionDoctorConfigEnv, parseDeployPolicy } from "./deploy-config";
 import { preflight } from "./storage-cors";
@@ -46,6 +47,31 @@ export function render(checks: Check[]): string {
   const warned = checks.filter((check) => check.status === "warn").length;
   lines.push("", failed ? `${failed} problem(s) must be fixed, ${warned} warning(s).` : `Ready (${warned} warning(s)).`);
   return lines.join("\n");
+}
+
+async function isPortBusy(port: number): Promise<boolean> {
+  for (const hostname of ["127.0.0.1", "::1"] as const) {
+    const busy = await Bun.connect({ hostname, port, socket: { data() {} } }).then(
+      (socket) => {
+        socket.end();
+        return true;
+      },
+      () => false,
+    );
+    if (busy) return true;
+  }
+  return false;
+}
+
+function resolvePortFromUrl(raw: string | undefined, fallback: number): number {
+  if (!raw) return fallback;
+  try {
+    const parsed = Number(new URL(raw).port);
+    if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) return parsed;
+  } catch {
+    // Fall back to default port when URL is malformed or omits port.
+  }
+  return fallback;
 }
 
 async function http(url: string, init: RequestInit = {}): Promise<{ status: number; json: any }> {
@@ -239,8 +265,12 @@ async function localChecks(): Promise<Check[]> {
     checks.push({ section: db, name: "PostgreSQL", status: "fail", detail: "cannot connect with DATABASE_URL", next: "bun run db:start" });
   }
 
-  for (const [name, port, key] of [["API", Number(server.PORT) || 3000, "PORT in apps/server/.env (then BETTER_AUTH_URL, and VITE_SERVER_URL + SERVER_URL in apps/web/.env)"], ["Web", 3001, "the web dev port is fixed at 3001"]] as const) {
-    const busy = await Bun.connect({ hostname: "127.0.0.1", port, socket: { data() {} } }).then((socket) => { socket.end(); return true; }, () => false);
+  const webPort = resolvePortFromUrl(web?.VITE_WEB_URL, 3001);
+  for (const [name, port, key] of [
+    ["API", Number(server.PORT) || 3000, "PORT in apps/server/.env (then BETTER_AUTH_URL, and VITE_SERVER_URL + SERVER_URL in apps/web/.env)"],
+    ["Web", webPort, "VITE_WEB_URL in apps/web/.env (and CORS_ORIGIN in apps/server/.env)"],
+  ] as const) {
+    const busy = await isPortBusy(port);
     checks.push(busy
       ? { section: "Ports", name: `${name} ${port}`, status: "warn", detail: "already in use (fine if it is this app's dev server)", next: `stop the other program, or change ${key}` }
       : { section: "Ports", name: `${name} ${port}`, status: "ok", detail: "free" });
@@ -303,6 +333,7 @@ async function deployChecks(): Promise<Check[]> {
   } else {
     const names = new Set(gh.stdout.toString().split("\n").filter(Boolean));
     const missing = ["DOKPLOY_URL", "DOKPLOY_API_KEY", "DOKPLOY_MIGRATION_APPLICATION_ID", "DOKPLOY_SERVER_APPLICATION_ID", "DOKPLOY_WEB_APPLICATION_ID",
+      ...(productWorker ? ["DOKPLOY_WORKER_APPLICATION_ID"] : []),
       "DOCKER_REGISTRY_USERNAME", "DOCKER_REGISTRY_PASSWORD", "VITE_SERVER_URL", "VITE_WEB_URL"].filter((name) => !names.has(name));
     checks.push(missing.length
       ? { section: infra, name: "GitHub Actions", status: "fail", detail: `missing secrets ${missing.join(", ")}`, next: "bun run deploy:provision, then bun run deploy:github --apply" }

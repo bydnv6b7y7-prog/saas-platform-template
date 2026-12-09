@@ -101,4 +101,56 @@ describe("deploy configuration helpers", () => {
     expect(prodView.APP_STORE_PRIVATE_KEY_BASE64).toBeUndefined();
     expect(prodView.POSTHOG_PROJECT_TOKEN).toBeUndefined();
   });
+
+  test("validate-release-config.sh rejects whitespace-only secrets and missing worker IDs when required", () => {
+    const script = new URL("./validate-release-config.sh", import.meta.url).pathname;
+    const baseEnv: Record<string, string> = {
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      GITHUB_REF: "refs/heads/main",
+      DEPLOY_STAGE: "production",
+      REQUIRED_INTEGRATIONS: "email",
+      REQUIRE_WORKER: "false",
+      IMAGE_NAMESPACE: "acme",
+      VITE_BRAND_NAME: "Northwind",
+      VITE_ENABLE_INDEXING: "false",
+      VITE_SERVER_URL: "https://api.example.com",
+      VITE_WEB_URL: "https://app.example.com",
+      DOKPLOY_URL: "https://deploy.example.com",
+      DOKPLOY_API_KEY: "dokploy-key",
+      DOKPLOY_MIGRATION_APPLICATION_ID: "mig-1",
+      DOKPLOY_SERVER_APPLICATION_ID: "srv-1",
+      DOKPLOY_WEB_APPLICATION_ID: "web-1",
+      DOCKER_REGISTRY_USERNAME: "user",
+      DOCKER_REGISTRY_PASSWORD: "password",
+      VITE_POSTHOG_HOST: "https://t.example.com",
+      POSTHOG_HOST: "https://us.i.posthog.com",
+      POSTHOG_BROWSER_DEFAULT: "https://t.example.com",
+    };
+
+    const ok = Bun.spawnSync(["bash", script], { env: baseEnv, stdout: "pipe", stderr: "pipe" });
+    expect(ok.exitCode).toBe(0);
+
+    const blankSecret = Bun.spawnSync(["bash", script], {
+      env: { ...baseEnv, DOKPLOY_API_KEY: "   " },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(blankSecret.exitCode).toBe(1);
+    expect(blankSecret.stdout.toString()).toContain("DOKPLOY_API_KEY");
+
+    const missingWorker = Bun.spawnSync(["bash", script], {
+      env: { ...baseEnv, REQUIRE_WORKER: "true" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(missingWorker.exitCode).toBe(1);
+    expect(missingWorker.stdout.toString()).toContain("DOKPLOY_WORKER_APPLICATION_ID");
+
+    const withWorker = Bun.spawnSync(["bash", script], {
+      env: { ...baseEnv, REQUIRE_WORKER: "true", DOKPLOY_WORKER_APPLICATION_ID: "wrk-1" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(withWorker.exitCode).toBe(0);
+  });
 });

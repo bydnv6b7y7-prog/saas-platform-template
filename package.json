@@ -33,8 +33,9 @@
   "scripts": {
     "dev": "turbo run dev",
     "build": "turbo run build",
-    "check-types": "bun run check:boundaries && turbo run check-types && tsc --noEmit -p scripts",
+    "check-types": "bun run check:boundaries && bun run check:invariants && turbo run check-types && tsc --noEmit -p scripts",
     "check:boundaries": "bun run scripts/check-platform-boundaries.ts",
+    "check:invariants": "bun run scripts/check-engineering-invariants.ts",
     "test": "SKIP_ENV_VALIDATION=1 turbo run test && bun test scripts",
     "test:postgres": "bun scripts/test-postgres.ts",
     "storage:cors": "bun scripts/storage-cors.ts",

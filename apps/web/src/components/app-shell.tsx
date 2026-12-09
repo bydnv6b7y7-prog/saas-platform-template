@@ -10,14 +10,14 @@ import {
   useState,
 } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useLocation } from "@tanstack/react-router";
 
 import {
   AssistantOrb,
   type AssistantAccess,
 } from "@/components/assistant-orb";
 import Header from "@/components/header";
-import { productFooterLinks } from "@/product";
+import { hasEmbeddedAssistantPath, productFooterLinks } from "@/product";
 import {
   useTheme,
   useThemeTransition,
@@ -42,6 +42,7 @@ type AssistantSurfaceValue = {
   access: AssistantAccess;
   open: boolean;
   openAssistant: () => void;
+  closeAssistant: () => void;
 };
 
 const AssistantSurfaceContext = createContext<AssistantSurfaceValue | null>(
@@ -114,6 +115,8 @@ export function AppShell({
   user: AppUser | null;
   sessionStatus?: SessionStatus;
 }) {
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const embeddedAssistant = hasEmbeddedAssistantPath(pathname);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const assistantReturnFocusRef = useRef<HTMLElement | null>(null);
   const assistantUsage = useQuery({
@@ -131,8 +134,8 @@ export function AppShell({
       : "unavailable";
 
   useEffect(() => {
-    if (assistantAccess !== "available") setAssistantOpen(false);
-  }, [assistantAccess]);
+    if (assistantAccess !== "available" || embeddedAssistant) setAssistantOpen(false);
+  }, [assistantAccess, embeddedAssistant]);
 
   const handleAssistantOpenChange = useCallback((open: boolean, source?: AssistantOpenSource) => {
     if (open && assistantAccess !== "available") return;
@@ -177,9 +180,12 @@ export function AppShell({
   const openAssistant = useCallback(() => {
     handleAssistantOpenChange(true, "page_cta");
   }, [handleAssistantOpenChange]);
+  const closeAssistant = useCallback(() => {
+    handleAssistantOpenChange(false);
+  }, [handleAssistantOpenChange]);
   const assistantSurface = useMemo<AssistantSurfaceValue>(
-    () => ({ access: assistantAccess, open: assistantOpen, openAssistant }),
-    [assistantAccess, assistantOpen, openAssistant],
+    () => ({ access: assistantAccess, open: assistantOpen, openAssistant, closeAssistant }),
+    [assistantAccess, assistantOpen, openAssistant, closeAssistant],
   );
 
   return (
@@ -193,7 +199,7 @@ export function AppShell({
           {children}
         </main>
         <SiteFooter />
-        {user ? (
+        {user && !embeddedAssistant ? (
           <AssistantOrb
             access={assistantAccess}
             open={assistantOpen}
@@ -201,7 +207,7 @@ export function AppShell({
           />
         ) : null}
       </div>
-      {user && assistantUsage.data ? (
+      {user && !embeddedAssistant && assistantUsage.data ? (
         <Suspense fallback={null}>
           <AssistantCopilot
             key={user.id}

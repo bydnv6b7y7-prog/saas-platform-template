@@ -34,6 +34,11 @@ export function isProductStandalonePath(_pathname: string): boolean {
   return false;
 }
 
+/** Product pages that mount their own embedded assistant surface instead of the floating sidecar. */
+export function hasEmbeddedAssistantPath(_pathname: string): boolean {
+  return false;
+}
+
 /** Extra Admin → Settings sections, each loaded when opened (e.g. a RuntimeSettingsPanel for a product settings scope). */
 export const productAdminSettings: { title: string; detail: string; Component: LazyExoticComponent<ComponentType> }[] = [];
 

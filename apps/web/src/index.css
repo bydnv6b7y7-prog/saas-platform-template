@@ -299,11 +299,19 @@ body.assistant-resizing [data-copilot-sidebar] {
   transition: none !important;
 }
 
-@media (max-width: 1099px) {
+@media (max-width: 767px) {
   .assistant-orb-wrap {
     bottom: calc(4.75rem + env(safe-area-inset-bottom));
   }
 
+  /* Match the md:hidden mobile bottom nav up to 767px (Sonner's built-in mobileOffset stops at 600px). */
+  [data-sonner-toaster][data-y-position="bottom"] {
+    --offset-bottom: calc(5.25rem + env(safe-area-inset-bottom)) !important;
+    --mobile-offset-bottom: calc(5.25rem + env(safe-area-inset-bottom)) !important;
+  }
+}
+
+@media (max-width: 1099px) {
   body.assistant-modal-open {
     margin-inline-end: 0 !important;
     overflow: hidden;
@@ -317,6 +325,16 @@ body.assistant-resizing [data-copilot-sidebar] {
     max-width: none !important;
     border-inline-start: 0;
     box-shadow: none;
+  }
+
+  body.assistant-modal-open [data-assistant-visual-viewport] {
+    top: var(--assistant-viewport-top);
+    height: var(--assistant-viewport-height);
+  }
+
+  /* CopilotKit otherwise moves the input a second time when the keyboard opens. */
+  [data-assistant-visual-viewport] [data-testid="copilot-input-overlay"] > [data-copilotkit] {
+    transform: none !important;
   }
 
   body.assistant-modal-open

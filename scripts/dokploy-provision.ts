@@ -506,9 +506,43 @@ async function main() {
     ...(prodSettings.metricsToken ? [`METRICS_TOKEN=${prodSettings.metricsToken}`] : []),
     ...productDeployment.serverEnv(process.env, localEnv),
   ];
+  const existingApps = environment.applications ?? [];
+  const results: Record<string, string> = {};
+  const worker = productDeployment.worker;
+
+  // Provision the worker application first when declared so its resolved Dokploy internal
+  // hostname (`appName`) can be injected into `productDeployment.apiEnv`.
+  let resolvedWorkerAppName: string | undefined;
+  if (worker) {
+    const workerName = `${PROJECT}-${worker.name}`;
+    const existingWorker = existingApps.find((a) => a.name === workerName);
+    let workerApplicationId = existingWorker?.applicationId;
+    if (!workerApplicationId) {
+      const created = await api<{ applicationId: string }>("application.create", {
+        name: workerName,
+        appName: workerName.replaceAll("-", "").slice(0, 30),
+        description: workerName,
+        environmentId,
+      });
+      workerApplicationId = created.applicationId;
+      console.log(`[provision] application 已创建：${workerName} (${workerApplicationId})`);
+    } else {
+      console.log(`[provision] application 已存在：${workerName} (${workerApplicationId})`);
+    }
+    const workerDetail = await api<AppRow>("application.one", {
+      applicationId: workerApplicationId,
+    });
+    resolvedWorkerAppName = workerDetail.appName || undefined;
+    results.worker = workerApplicationId;
+  }
+
+  const workerExtraEnvLines = productDeployment.workerEnv?.(process.env, localEnv) ?? [];
+
   // External AI credentials belong only in the API process.
   const externalAiEnvLines = [
-    ...productDeployment.apiEnv(process.env, localEnv),
+    ...productDeployment.apiEnv(process.env, localEnv, {
+      ...(resolvedWorkerAppName ? { workerAppName: resolvedWorkerAppName } : {}),
+    }),
     ...(llmApiKey ? [`LLM_API_KEY=${llmApiKey}`] : []),
     ...(llmBaseUrl ? [`LLM_BASE_URL=${llmBaseUrl}`] : []),
     ...(llmModel ? [`LLM_MODEL=${llmModel}`] : []),
@@ -551,7 +585,6 @@ async function main() {
   const posthogEnvLines = analyticsEnabled
     ? [`POSTHOG_PROJECT_TOKEN=${POSTHOG_PROJECT_TOKEN}`, `POSTHOG_HOST=${posthogHostUrl.origin}`]
     : [];
-  const worker = productDeployment.worker;
   const apps: Array<{
     role: "migration" | "server" | "web" | "worker";
     name: string;
@@ -611,19 +644,19 @@ async function main() {
       role: "worker" as const,
       name: `${PROJECT}-${worker.name}`,
       image: `${REGISTRY_URL}/${NS}/${SERVER_IMAGE}:${IMAGE_TAG}`,
-      env: mergeEnvLines(serverEnvLines, [...worker.env, "APP_PROCESS_NAME=worker"]).join("\n"),
+      env: mergeEnvLines(serverEnvLines, [
+        ...worker.env,
+        ...workerExtraEnvLines,
+        "APP_PROCESS_NAME=worker",
+      ]).join("\n"),
       command: worker.command,
       ...(worker.volume ? { mount: { volumeName: `${PROJECT}-${worker.volume.name}`, mountPath: worker.volume.mountPath } } : {}),
     }] : []),
   ];
 
-  const existingApps = environment.applications ?? [];
-  const results: Record<string, string> = {};
-
   for (const spec of apps) {
     // 4a) 找/建应用
-    let app = existingApps.find((a) => a.name === spec.name);
-    let applicationId = app?.applicationId;
+    let applicationId = results[spec.role] ?? existingApps.find((a) => a.name === spec.name)?.applicationId;
     if (!applicationId) {
       const created = await api<{ applicationId: string }>("application.create", {
         name: spec.name,
@@ -633,7 +666,7 @@ async function main() {
       });
       applicationId = created.applicationId;
       console.log(`[provision] application 已创建：${spec.name} (${applicationId})`);
-    } else {
+    } else if (!results[spec.role]) {
       console.log(`[provision] application 已存在：${spec.name} (${applicationId})`);
     }
     results[spec.role] = applicationId;
@@ -736,7 +769,7 @@ async function main() {
   console.log(`  web:     ${results.web} → ${VITE_WEB_URL}`);
   if (results.worker) console.log(`  worker:  ${results.worker}`);
   console.log(`✅ 拓扑已就绪（${POLICY.stage}）：postgres + migration + server(API) + web${results.worker ? " + worker" : ""}；`);
-  console.log("   发布顺序由 workflow 固定为 migration → server → web → worker。下一步：bun run deploy:github");
+  console.log("   发布顺序由 workflow 固定为 migration → worker → server → web。下一步：bun run deploy:github");
 }
 
 main().catch((err) => {

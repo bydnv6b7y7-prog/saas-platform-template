@@ -12,6 +12,7 @@ import { PREPAID_WALLET_TABLES } from "@northwind/db/prepaid";
 import { env } from "@northwind/env/server";
 import { trpcServer } from "@hono/trpc-server";
 import { Hono } from "hono";
+import { compress } from "hono/compress";
 import { cors } from "hono/cors";
 import { secureHeaders } from "hono/secure-headers";
 import { createHash } from "node:crypto";
@@ -123,6 +124,7 @@ app.route("/", assistantUsageApp);
 app.route("/", assistantThreadApp);
 app.route("/", copilotRuntimeApp);
 
+app.use("/trpc/*", compress());
 app.use(
   "/trpc/*",
   trpcServer({
