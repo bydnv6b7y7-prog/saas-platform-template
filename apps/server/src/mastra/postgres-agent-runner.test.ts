@@ -20,6 +20,7 @@ import {
   PostgresAgentRunner,
 } from "./postgres-agent-runner";
 
+import { modelResponseProgress } from "./model-response-progress";
 import { subscriptionAssistantContext } from "./request-context";
 
 type FakeRun = StartedAgentRun & {
@@ -195,7 +196,13 @@ class FakeAgentRunStore implements AgentRunStore {
     const after = afterEventId ? Number(afterEventId) : 0;
     return this.runs
       .filter((run) => run.threadId === threadId)
-      .flatMap((run) => run.events)
+      .flatMap((run) =>
+        run.events.map((event) => ({
+          ...event,
+          runId: run.runId,
+          runStatus: run.status,
+        })),
+      )
       .filter((event) => Number(event.id) > after)
       .sort((left, right) => Number(left.id) - Number(right.id));
   }
@@ -623,8 +630,8 @@ describe("PostgresAgentRunner", () => {
       rawEvent: { details: "private provider data" },
     };
     const history = spyOn(store, "loadThreadEvents")
-      .mockResolvedValueOnce([{ id: "1", sequence: 0, event: error }])
-      .mockResolvedValueOnce([{ id: "2", sequence: 1, event: error }]);
+      .mockResolvedValueOnce([{ id: "1", sequence: 0, event: error, runId: "run-1", runStatus: "failed" }])
+      .mockResolvedValueOnce([{ id: "2", sequence: 1, event: error, runId: "run-1", runStatus: "failed" }]);
     const runner = new PostgresAgentRunner({ store });
 
     const replayed = await collect(runner.connect({ threadId: "thread-1" }));
@@ -1017,5 +1024,75 @@ describe("PostgresAgentRunner", () => {
     expect(finalizingHeartbeats).toBeGreaterThan(0);
     expect(store.runs[0]?.status).toBe("completed");
     expect(events.at(-1)?.type).toBe(EventType.RUN_FINISHED);
+  });
+
+  it("flushes the first text delta immediately and coalesces rapid follow-up deltas", async () => {
+    const store = new FakeAgentRunStore();
+    const runner = new PostgresAgentRunner({
+      store,
+      textCoalesceMs: 100,
+    });
+    const input = runInput();
+    const events = await collect(
+      runner.run(
+        requestFor(async (_input, subscriber) => {
+          await subscriber.onEvent?.({
+            event: { type: EventType.RUN_STARTED, threadId: input.threadId, runId: input.runId },
+          } as never);
+          await subscriber.onEvent?.({
+            event: { type: EventType.TEXT_MESSAGE_START, messageId: "m1", role: "assistant" },
+          } as never);
+          for (const delta of ["Hi", " ", "there", "!"]) {
+            await subscriber.onEvent?.({
+              event: { type: EventType.TEXT_MESSAGE_CONTENT, messageId: "m1", delta },
+            } as never);
+          }
+          await subscriber.onEvent?.({
+            event: { type: EventType.TEXT_MESSAGE_END, messageId: "m1" },
+          } as never);
+          await subscriber.onEvent?.({
+            event: { type: EventType.RUN_FINISHED, threadId: input.threadId, runId: input.runId },
+          } as never);
+        }, undefined, input),
+      ),
+    );
+
+    const contentDeltas = events
+      .filter((e) => e.type === EventType.TEXT_MESSAGE_CONTENT)
+      .map((e) => ("delta" in e ? e.delta : ""));
+    expect(contentDeltas).toEqual(["Hi", " there!"]);
+    expect(
+      store.runs[0]?.events.filter((row) => row.event.type === EventType.TEXT_MESSAGE_CONTENT),
+    ).toHaveLength(2);
+  });
+
+  it("emits transient reasoning and receiving phase events live without persisting them", async () => {
+    const store = new FakeAgentRunStore();
+    const runner = new PostgresAgentRunner({ store });
+    const input = runInput();
+    const events = await collect(
+      runner.run(
+        requestFor(async (_input, subscriber) => {
+          await subscriber.onEvent?.({
+            event: { type: EventType.RUN_STARTED, threadId: input.threadId, runId: input.runId },
+          } as never);
+          await subscriber.onEvent?.({
+            event: { type: EventType.REASONING_START, messageId: "r1" },
+          } as never);
+          modelResponseProgress.getStore()?.();
+          await subscriber.onEvent?.({
+            event: { type: EventType.RUN_FINISHED, threadId: input.threadId, runId: input.runId },
+          } as never);
+        }, undefined, input),
+      ),
+    );
+
+    const phases = events
+      .filter((e) => e.type === EventType.CUSTOM && "name" in e && e.name === "assistant.phase")
+      .map((e) => ("value" in e ? e.value : null));
+    expect(phases).toEqual([{ phase: "reasoning" }, { phase: "receiving" }]);
+    expect(
+      store.runs[0]?.events.some((row) => row.event.type === EventType.CUSTOM),
+    ).toBe(false);
   });
 });

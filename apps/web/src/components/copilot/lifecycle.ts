@@ -1,3 +1,4 @@
+import { assistantFinishedOutcome } from "@northwind/product/assistant-contracts";
 import {
   UseAgentUpdate,
   useAgent,
@@ -19,8 +20,11 @@ import { assistantUsageQueryKey } from "@/lib/assistant-usage";
 import { prepaidWalletQueryKey } from "@/lib/billing";
 import {
   INITIAL_ASSISTANT_RUN_STATE,
+  assistantModelPhaseEvent,
+  createFailedStepMessageTracker,
   reduceAssistantRunState,
   visibleAssistantRunPhase,
+  withFailedStepRollback,
 } from "@/lib/assistant-run-state";
 import {
   hasAssistantText,
@@ -53,6 +57,7 @@ export function useAssistantLifecycle(
     hadAssistantText: boolean;
   } | null>(null);
   const activeRunId = useRef<string | null>(null);
+  const failedStepRef = useRef(createFailedStepMessageTracker());
 
   useEffect(() => {
     if (!isReady) return;
@@ -69,104 +74,112 @@ export function useAssistantLifecycle(
       dispatch({ type: "run-failed", runId });
       void refreshUsage();
     };
-    const subscription = agent.subscribe({
-      onRunStartedEvent: ({ event, input, messages }) => {
-        // Connect replays historical events through the same subscriber. Only
-        // a RUN_STARTED emitted for this wire request represents new work.
-        if (event.runId !== input.runId) return;
-        activeRunId.current = input.runId;
-        onRunStarted();
-        firstAnswerRun.current = {
-          runId: input.runId,
-          threadId: input.threadId,
-          hadAssistantText: hasAssistantText(messages),
-        };
-        dispatch({ type: "run-initialized", runId: input.runId });
-        void refreshUsage();
-      },
-      onToolCallStartEvent: ({ event, input }) => {
-        if (activeRunId.current !== input.runId) return;
-        dispatch({
-          type: "tool-started",
-          runId: input.runId,
-          toolCallId: event.toolCallId,
-          toolName: event.toolCallName,
-        });
-      },
-      onToolCallResultEvent: ({ event, input }) => {
-        if (activeRunId.current !== input.runId) return;
-        dispatch({
-          type: "tool-completed",
-          runId: input.runId,
-          toolCallId: event.toolCallId,
-        });
-      },
-      onTextMessageStartEvent: ({ event, input }) => {
-        if (
-          activeRunId.current !== input.runId ||
-          event.role !== "assistant"
-        ) {
-          return;
-        }
-        dispatch({
-          type: "text-started",
-          runId: input.runId,
-          messageId: event.messageId,
-        });
-      },
-      onTextMessageContentEvent: ({ event, input }) => {
-        if (activeRunId.current !== input.runId) return;
-        dispatch({
-          type: "text-content",
-          runId: input.runId,
-          messageId: event.messageId,
-          delta: event.delta,
-        });
-      },
-      onTextMessageEndEvent: ({ event, input }) => {
-        if (activeRunId.current !== input.runId) return;
-        dispatch({
-          type: "text-ended",
-          runId: input.runId,
-          messageId: event.messageId,
-        });
-      },
-      onRunFinishedEvent: ({ event, input, messages, outcome }) => {
-        if (
-          event.runId !== input.runId ||
-          activeRunId.current !== input.runId
-        ) {
-          return;
-        }
-        activeRunId.current = null;
-        dispatch({ type: "run-finished", runId: input.runId });
-        void refreshUsage();
-        const run = firstAnswerRun.current;
-        if (run?.runId === input.runId) firstAnswerRun.current = null;
-        if (
-          !run ||
-          run.runId !== input.runId ||
-          outcome !== "success" ||
-          run.hadAssistantText ||
-          !hasAssistantText(messages)
-        ) {
-          return;
-        }
-        const title = normalizeAssistantThreadTitle(messages);
-        if (!title) return;
-        void updateAssistantThreadTitle(run.threadId, title)
-          .then(() =>
-            queryClient.invalidateQueries({
-              queryKey: assistantThreadsQueryKey(userId),
-            }),
-          )
-          .catch(() => {
-            console.warn("[assistant] Conversation title was not saved");
+    const subscription = agent.subscribe(
+      withFailedStepRollback(failedStepRef.current, {
+        onRunStartedEvent: ({ event, input, messages }) => {
+          // Connect replays historical events through the same subscriber. Only
+          // a RUN_STARTED emitted for this wire request represents new work.
+          if (event.runId !== input.runId) return;
+          activeRunId.current = input.runId;
+          onRunStarted();
+          firstAnswerRun.current = {
+            runId: input.runId,
+            threadId: input.threadId,
+            hadAssistantText: hasAssistantText(messages),
+          };
+          dispatch({ type: "run-initialized", runId: input.runId });
+          void refreshUsage();
+        },
+        onCustomEvent: ({ event, input }) => {
+          if (activeRunId.current !== input.runId) return;
+          const phase = assistantModelPhaseEvent(event, input.runId);
+          if (phase) dispatch(phase);
+        },
+        onToolCallStartEvent: ({ event, input }) => {
+          if (activeRunId.current !== input.runId) return;
+          dispatch({
+            type: "tool-started",
+            runId: input.runId,
+            toolCallId: event.toolCallId,
+            toolName: event.toolCallName,
           });
-      },
-      onRunFailed: ({ input }) => failRun(input.runId),
-      onRunErrorEvent: ({ input }) => failRun(input.runId),
-    });
+        },
+        onToolCallResultEvent: ({ event, input }) => {
+          if (activeRunId.current !== input.runId) return;
+          dispatch({
+            type: "tool-completed",
+            runId: input.runId,
+            toolCallId: event.toolCallId,
+          });
+        },
+        onTextMessageStartEvent: ({ event, input }) => {
+          if (
+            activeRunId.current !== input.runId ||
+            event.role !== "assistant"
+          ) {
+            return;
+          }
+          dispatch({
+            type: "text-started",
+            runId: input.runId,
+            messageId: event.messageId,
+          });
+        },
+        onTextMessageContentEvent: ({ event, input }) => {
+          if (activeRunId.current !== input.runId) return;
+          dispatch({
+            type: "text-content",
+            runId: input.runId,
+            messageId: event.messageId,
+            delta: event.delta,
+          });
+        },
+        onTextMessageEndEvent: ({ event, input }) => {
+          if (activeRunId.current !== input.runId) return;
+          dispatch({
+            type: "text-ended",
+            runId: input.runId,
+            messageId: event.messageId,
+          });
+        },
+        onRunFinishedEvent: ({ event, input, messages, outcome }) => {
+          if (
+            event.runId !== input.runId ||
+            activeRunId.current !== input.runId
+          ) {
+            return;
+          }
+          activeRunId.current = null;
+          dispatch({ type: "run-finished", runId: input.runId });
+          void refreshUsage();
+          const run = firstAnswerRun.current;
+          if (run?.runId === input.runId) firstAnswerRun.current = null;
+          if (
+            !run ||
+            run.runId !== input.runId ||
+            assistantFinishedOutcome(event, outcome) !== "success" ||
+            run.hadAssistantText ||
+            !hasAssistantText(messages)
+          ) {
+            return;
+          }
+          const title = normalizeAssistantThreadTitle(messages);
+          if (!title) return;
+          void updateAssistantThreadTitle(run.threadId, title)
+            .then(() =>
+              queryClient.invalidateQueries({
+                queryKey: assistantThreadsQueryKey(userId),
+              }),
+            )
+            .catch(() => {
+              console.warn("[assistant] Conversation title was not saved");
+            });
+        },
+        onRunFailed: ({ input }) => failRun(input.runId),
+        onRunErrorEvent: ({ input }) => failRun(input.runId),
+        onRunFinalized: ({ input }) => failRun(input.runId),
+      }),
+    );
     return () => subscription.unsubscribe();
   }, [agent, isReady, onRunStarted, queryClient, userId]);
 
@@ -203,6 +216,7 @@ export function useAssistantLifecycle(
 
   return {
     isRunning,
+    activeTools: runState.activeTools,
     phase: isUpdatingPage
       ? "updating-page"
       : visibleAssistantRunPhase(runState, agent.isRunning),

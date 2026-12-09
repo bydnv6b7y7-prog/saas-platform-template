@@ -16,7 +16,9 @@ import { createTool } from "@mastra/core/tools";
 import { Memory } from "@mastra/memory";
 
 import { bundledSkill } from "../mastra/bundled-skill";
+import { createFailedStreamMemoryGuardProcessor } from "../mastra/failed-stream-memory-guard";
 import { assistantModel } from "../mastra/model";
+import { createReasoningControlProcessor } from "../mastra/reasoning-control";
 import { assistantRequestContextSchema } from "../mastra/request-context";
 import { assistantHistoryStorage } from "../mastra/storage";
 import notesWorkflow from "./skills/notes-workflow/SKILL.md" with { type: "text" };
@@ -44,6 +46,8 @@ const assistant = new Agent({
   defaultOptions: { maxSteps: 4 },
   // Memory is required: the platform thread API and account deletion read and erase it.
   memory: new Memory({ storage: assistantHistoryStorage, options: { lastMessages: 16, semanticRecall: false } }),
+  inputProcessors: [createReasoningControlProcessor()],
+  outputProcessors: [createFailedStreamMemoryGuardProcessor()],
   instructions: `
 You are the in-app assistant. Answer concisely and honestly.
 The user message may include the current page as JSON context; use it only to orient your answer.

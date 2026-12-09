@@ -1,3 +1,4 @@
+import { ConnectedToolReceipts, useConnectedToolReceipts } from "@/product/assistant";
 import {
   CopilotChatInput,
   CopilotChatMessageView,
@@ -74,7 +75,9 @@ export const AssistantSidebarView = Object.assign(
     messageView,
     ...props
   }: CopilotChatViewProps) {
-    const { historyOpen, open } = useAssistantControl();
+    const { activeThreadId, historyOpen, open } = useAssistantControl();
+    const receipts = useConnectedToolReceipts(activeThreadId);
+    const loadingHistory = isConnecting && !receipts;
     const wasConnecting = useRef(isConnecting);
 
     useEffect(() => {
@@ -84,18 +87,20 @@ export const AssistantSidebarView = Object.assign(
     }, [historyOpen, isConnecting, open]);
 
     return (
-      <CopilotSidebarView
-        {...props}
-        aria-busy={isConnecting}
-        defaultOpen={false}
-        header={AssistantHeader}
-        input={isConnecting ? ThreadLoadingInput : input}
-        isConnecting={isConnecting}
-        messageView={isConnecting ? ThreadLoadingMessageView : messageView}
-        position="right"
-        toggleButton={CopilotSurfaceBridge}
-        width="var(--assistant-sidebar-width, 420px)"
-      />
+      <ConnectedToolReceipts.Provider value={receipts}>
+        <CopilotSidebarView
+          {...props}
+          aria-busy={isConnecting}
+          defaultOpen={false}
+          header={AssistantHeader}
+          input={isConnecting ? ThreadLoadingInput : input}
+          isConnecting={loadingHistory}
+          messageView={loadingHistory ? ThreadLoadingMessageView : messageView}
+          position="right"
+          toggleButton={CopilotSurfaceBridge}
+          width="var(--assistant-sidebar-width, 420px)"
+        />
+      </ConnectedToolReceipts.Provider>
     );
   },
   CopilotChatView,

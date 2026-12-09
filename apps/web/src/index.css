@@ -96,6 +96,67 @@ body {
   line-height: 1.25rem;
 }
 
+.assistant-markdown {
+  font-kerning: normal;
+  overflow-wrap: break-word;
+}
+
+.assistant-markdown p {
+  margin: 0;
+}
+
+.assistant-markdown .assistant-md-table-wrap {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+
+.assistant-markdown [data-streamdown="inline-code"] {
+  border: 1px solid color-mix(in oklch, var(--border) 85%, transparent);
+  border-radius: 0.375rem;
+  background: color-mix(in oklch, var(--muted) 78%, transparent);
+  padding: 0.08em 0.36em;
+  font-size: 0.85em;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--foreground);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.assistant-markdown [data-streamdown="code-block"] {
+  margin-block: 0.625rem;
+  border: 1px solid color-mix(in oklch, var(--border) 82%, transparent);
+  border-radius: 0.75rem;
+  background: color-mix(in oklch, var(--card) 92%, var(--muted));
+  box-shadow: 0 1px 2px color-mix(in oklch, var(--foreground) 4%, transparent);
+}
+
+.assistant-markdown [data-streamdown="code-block-header"] {
+  border-bottom: 1px solid color-mix(in oklch, var(--border) 72%, transparent);
+  background: color-mix(in oklch, var(--muted) 58%, transparent);
+  padding: 0.4375rem 0.75rem;
+  font-size: 0.71875rem;
+  line-height: 1rem;
+  color: var(--muted-foreground);
+}
+
+.assistant-markdown [data-streamdown="code-block-body"] {
+  border-top: 0;
+  background: transparent;
+  padding: 0.75rem 0.875rem;
+  font-size: 0.78125rem;
+  line-height: 1.55;
+}
+
+.assistant-markdown [data-streamdown="code-block-download-button"] {
+  display: none;
+}
+
+.assistant-markdown [data-streamdown="code-block-copy-button"] {
+  border-radius: 0.375rem;
+  padding: 0.25rem;
+}
+
 .assistant-spinner {
   animation: assistant-spin 900ms linear infinite;
 }
@@ -442,6 +503,13 @@ body.assistant-resizing [data-copilot-sidebar] {
 
   .assistant-orb-label,
   .assistant-orb {
+    border-color: var(--foreground);
+    box-shadow: none;
+  }
+
+  .assistant-markdown .assistant-md-table-wrap,
+  .assistant-markdown [data-streamdown="code-block"],
+  .assistant-markdown [data-streamdown="inline-code"] {
     border-color: var(--foreground);
     box-shadow: none;
   }

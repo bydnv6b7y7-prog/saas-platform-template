@@ -60,7 +60,7 @@ export function AssistantRuntime({
   const pageContext = useAssistantPageContext();
   const queryClient = useQueryClient();
   const configuration = useRequiredChatConfiguration();
-  const { isRunning, phase, stop } = useAssistantLifecycle(clearError, userId);
+  const { activeTools, isRunning, phase, stop } = useAssistantLifecycle(clearError, userId);
   const [historyOpen, setHistoryOpen] = useState(false);
 
   // Resolve thread mutations above the sidebar view. Its nested provider becomes
@@ -95,6 +95,7 @@ export function AssistantRuntime({
       activeThreadId: configuration.threadId,
       pageContext,
       phase,
+      activeTools,
       isRunning,
       historyOpen,
       usage,
@@ -108,6 +109,7 @@ export function AssistantRuntime({
     [
       configuration.startNewThread,
       configuration.threadId,
+      activeTools,
       error,
       clearError,
       historyOpen,
@@ -137,6 +139,7 @@ export function AssistantRuntime({
           agentId={AGENT_ID}
           chatView={AssistantSidebarView}
           isModalDefaultOpen={false}
+          throttleMs={50}
           onStop={stop}
           input={AssistantInput}
           messageView={AssistantMessageView}

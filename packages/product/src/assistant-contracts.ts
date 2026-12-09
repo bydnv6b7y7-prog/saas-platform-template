@@ -2,6 +2,48 @@ import { z } from "zod";
 
 import { NOTE_LIMITS } from "./notes";
 
+export {
+  AssistantProtocolText,
+  assistantContentHasToolMarkup,
+  hasAssistantToolMarkup,
+  isAssistantSideband,
+} from "./assistant-protocol";
+
+/** Display-only status projected from the terminal AG-UI event on live and replay streams. */
+export function assistantFinishedOutcome(
+  event: { outcome?: { type: string }; metadata?: Record<string, unknown> } | undefined,
+  outcome: string,
+): string {
+  if (event?.outcome) return event.outcome.type;
+  return event?.metadata?.assistantRunOutcome === "cancelled" ? "cancelled" : outcome;
+}
+
+export const ASSISTANT_OUTPUT_LIMIT_ACTIVITY = "assistant-output-limit";
+
+export const assistantContextErrors = {
+  ASSISTANT_TOOL_PROTOCOL: {
+    message:
+      "The assistant could not complete this step. Check any tool results already shown, then retry the unfinished request.",
+  },
+  ASSISTANT_CONTENT_FILTER: {
+    message: "The model provider stopped this response with its content filter.",
+  },
+  ASSISTANT_CONTEXT_LIMIT: {
+    message:
+      "This request exceeds the model’s input window. Shorten the current request or start a new conversation.",
+  },
+  ASSISTANT_MEMORY_UNAVAILABLE: {
+    message:
+      "The assistant could not prepare the conversation history for this request. Please try again.",
+  },
+  ASSISTANT_MEMORY_CONTEXT_LIMIT: {
+    message:
+      "The history model needs a larger input window. Ask the administrator to configure the memory model.",
+  },
+} as const;
+
+export type AssistantContextErrorCode = keyof typeof assistantContextErrors;
+
 /** The product's primary assistant; the platform copilot runtime, thread API and web sidecar all address it. */
 export const ASSISTANT_AGENT_ID = "assistant";
 

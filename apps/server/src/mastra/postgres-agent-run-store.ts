@@ -25,6 +25,11 @@ export type StoredAgentEvent = {
   event: BaseEvent;
 };
 
+export type StoredThreadEvent = StoredAgentEvent & {
+  runId: string;
+  runStatus: AgentRunStatus;
+};
+
 export type AgentRunHeartbeat = {
   stopRequested: boolean;
 };
@@ -80,7 +85,7 @@ export interface AgentRunStore {
   loadThreadEvents(
     threadId: string,
     afterEventId?: string,
-  ): Promise<StoredAgentEvent[]>;
+  ): Promise<StoredThreadEvent[]>;
   deleteThreadHistory(
     threadId: string,
     canonical?: CanonicalThreadDeletion,
@@ -349,13 +354,15 @@ export class PostgresAgentRunStore implements AgentRunStore {
   async loadThreadEvents(
     threadId: string,
     afterEventId?: string,
-  ): Promise<StoredAgentEvent[]> {
+  ): Promise<StoredThreadEvent[]> {
     const result = await this.database.query<{
       id: string;
       sequence: number;
       event: unknown;
+      run_id: string;
+      status: AgentRunStatus;
     }>(
-      `SELECT event_row.id::text, event_row.sequence, event_row.event
+      `SELECT event_row.id::text, event_row.sequence, event_row.event, run_row.run_id, run_row.status
          FROM mastra.ag_ui_events AS event_row
          JOIN mastra.ag_ui_runs AS run_row ON run_row.id = event_row.run_id
         WHERE run_row.thread_id = $1
@@ -367,6 +374,8 @@ export class PostgresAgentRunStore implements AgentRunStore {
       id: row.id,
       sequence: row.sequence,
       event: decodeEvent(row.event),
+      runId: row.run_id,
+      runStatus: row.status,
     }));
   }
 

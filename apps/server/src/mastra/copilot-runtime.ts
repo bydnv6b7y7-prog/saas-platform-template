@@ -23,7 +23,7 @@ import { COPILOT_RUNTIME_PATH } from "./constants";
 import { mastra } from "./index";
 import { getCopilotModelStatus } from "./model";
 import { createUserRequestContext, subscriptionAssistantContext } from "./request-context";
-import { redactMastraRunErrors } from "./run-lifecycle";
+import { redactMastraRunErrors, withTypedStreamErrors } from "./run-lifecycle";
 import {
   assistantRunQuotaContext,
   copilotUserContext,
@@ -79,7 +79,7 @@ function agentsForRequest() {
   const modelStatus = getCopilotModelStatus();
 
   const agent = new MastraAgent({
-    agent: mastra.getAgent(ASSISTANT_AGENT_ID),
+    agent: withTypedStreamErrors(mastra.getAgent(ASSISTANT_AGENT_ID)),
     agentId: ASSISTANT_AGENT_ID,
     resourceId: userId,
     // The browser supplies page context. The server owns the assistant's instructions.

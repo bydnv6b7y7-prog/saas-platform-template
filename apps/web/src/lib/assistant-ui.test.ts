@@ -7,9 +7,12 @@ import {
 import {
   INITIAL_ASSISTANT_RUN_STATE,
   type AssistantRunStateEvent,
+  assistantModelPhaseEvent,
   assistantRunPhase,
+  createFailedStepMessageTracker,
   reduceAssistantRunState,
   visibleAssistantRunPhase,
+  withFailedStepRollback,
 } from "./assistant-run-state";
 import {
   COPILOT_SIDEBAR_DEFAULT_WIDTH,
@@ -230,6 +233,69 @@ describe("Assistant run phases", () => {
     });
     expect(unrelatedText).toBe(writing);
     expect(assistantRunPhase(unrelatedText)).toBe("using-tool");
+  });
+
+  it("tracks reasoning and receiving model phases without regressing receiving back to reasoning", () => {
+    const initialized = reduceAssistantRunState(INITIAL_ASSISTANT_RUN_STATE, {
+      type: "run-initialized",
+      runId: "run-a",
+    });
+    const reasoningEvent = assistantModelPhaseEvent(
+      { name: "assistant.phase", value: { phase: "reasoning" } },
+      "run-a",
+    );
+    expect(reasoningEvent).toEqual({
+      type: "model-phase",
+      runId: "run-a",
+      phase: "reasoning",
+    });
+    const reasoning = reduceAssistantRunState(initialized, reasoningEvent!);
+    expect(assistantRunPhase(reasoning)).toBe("reasoning");
+
+    const receivingEvent = assistantModelPhaseEvent(
+      { name: "assistant.phase", value: { phase: "receiving" } },
+      "run-a",
+    );
+    const receiving = reduceAssistantRunState(reasoning, receivingEvent!);
+    expect(assistantRunPhase(receiving)).toBe("receiving");
+
+    const regressed = reduceAssistantRunState(receiving, reasoningEvent!);
+    expect(regressed).toBe(receiving);
+    expect(assistantRunPhase(regressed)).toBe("receiving");
+
+    expect(
+      assistantModelPhaseEvent({ name: "other", value: { phase: "reasoning" } }, "run-a"),
+    ).toBeUndefined();
+  });
+
+  it("rolls back only failed-step assistant prose on protocol or content-filter errors", () => {
+    const tracker = createFailedStepMessageTracker();
+    const subscriber = withFailedStepRollback(tracker, {});
+    const messages = [
+      { id: "u1", role: "user", content: "Check notes" },
+      {
+        id: "a-prev",
+        role: "assistant",
+        content: "Earlier verified prose",
+        toolCalls: [{ id: "tc-1" }],
+      },
+      { id: "a-bad", role: "assistant", content: "Leaked partial prose" },
+    ];
+
+    subscriber.onRunStartedEvent?.({ event: { runId: "r1" } } as never);
+    subscriber.onTextMessageStartEvent?.({
+      event: { messageId: "a-prev", role: "assistant" },
+    } as never);
+    subscriber.onToolCallResultEvent?.({ event: {} } as never);
+    subscriber.onTextMessageStartEvent?.({
+      event: { messageId: "a-bad", role: "assistant" },
+    } as never);
+
+    const mutation = subscriber.onRunErrorEvent?.({
+      event: { code: "ASSISTANT_CONTENT_FILTER" },
+      messages,
+    } as never) as { messages?: typeof messages } | undefined;
+    expect(mutation?.messages?.map((m) => m.id)).toEqual(["u1", "a-prev"]);
   });
 });
 
