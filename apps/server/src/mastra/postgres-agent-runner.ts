@@ -28,6 +28,7 @@ import {
 import { mergeMap, Observable, ReplaySubject } from "rxjs";
 
 import { logError } from "../logging";
+import { assistantAttachmentIds } from "./attachment-refs";
 import { withinAssistantRun } from "./memory-run-lease";
 import { modelResponseProgress } from "./model-response-progress";
 import {
@@ -42,6 +43,7 @@ import {
 } from "./postgres-agent-run-store";
 import { subscriptionAssistantContext } from "./request-context";
 import { FAILED_RUN_MESSAGE, isCancelledRun, publicRunFailure } from "./run-lifecycle";
+import { copilotUserContext } from "./user-scoped-runner";
 
 const DEFAULT_LEASE_MS = 15_000;
 const DEFAULT_HEARTBEAT_MS = 1_000;
@@ -572,6 +574,10 @@ export class PostgresAgentRunner extends AgentRunner {
   ): Promise<void> {
     await this.finalizeExpiredRun(request.threadId);
     const ownerToken = randomUUID();
+    const userId = copilotUserContext.getStore();
+    const attachmentIds = userId
+      ? assistantAttachmentIds(request.input.messages ?? [])
+      : [];
     const record = await this.store.startRun({
       canonicalThreadId: request.input.threadId,
       threadId: request.threadId,
@@ -579,6 +585,7 @@ export class PostgresAgentRunner extends AgentRunner {
       agentId: request.agent.agentId ?? "default",
       ownerToken,
       leaseMs: this.leaseMs,
+      ...(userId ? { userId, attachmentIds } : {}),
     });
     if (!record) throw new Error("Thread already running");
 

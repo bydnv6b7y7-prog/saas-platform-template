@@ -1,4 +1,6 @@
 import { auth } from "@northwind/auth";
+import { objectStorage } from "@northwind/api/object-storage";
+import { copilotUrlAttachmentMimeTypes } from "@northwind/env/copilot";
 import { Hono } from "hono";
 
 import { captureRequestError } from "../logging";
@@ -18,6 +20,7 @@ type AssistantUsageDependencies = {
   getUsage: typeof getAssistantUsage;
   getAllowance: typeof getAssistantSubscriptionAllowance;
   isConfigured: () => boolean;
+  getAttachmentMimeTypes: () => readonly string[];
 };
 
 const defaultDependencies: AssistantUsageDependencies = {
@@ -26,6 +29,12 @@ const defaultDependencies: AssistantUsageDependencies = {
   getUsage: getAssistantUsage,
   getAllowance: getAssistantSubscriptionAllowance,
   isConfigured: () => getCopilotModelStatus().configured,
+  getAttachmentMimeTypes: () => {
+    if (!objectStorage) return [];
+    const status = getCopilotModelStatus();
+    if (!status.configured) return [];
+    return copilotUrlAttachmentMimeTypes(status.provider);
+  },
 };
 
 export function createAssistantUsageApp(
@@ -47,7 +56,16 @@ export function createAssistantUsageApp(
         dependencies.getUsage(session.user.id, access),
         dependencies.getAllowance(session.user.id, access),
       ]);
-      return c.json({ ...usage, configured: dependencies.isConfigured(), ...(allowance && { monthlyAllowance: allowance }) });
+      const configured = dependencies.isConfigured();
+      // Subscription monthly points are text-only; object storage must also be configured.
+      const attachmentMimeTypes =
+        configured && !allowance ? [...dependencies.getAttachmentMimeTypes()] : [];
+      return c.json({
+        ...usage,
+        configured,
+        ...(attachmentMimeTypes.length > 0 && { attachmentMimeTypes }),
+        ...(allowance && { monthlyAllowance: allowance }),
+      });
     } catch (error) {
       captureRequestError(error, { operation: "assistant_usage" });
       return c.json(

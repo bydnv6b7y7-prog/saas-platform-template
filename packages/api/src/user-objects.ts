@@ -95,15 +95,30 @@ export function createUserObjectStore(database: typeof db, storage: ObjectStorag
 
     /** A short-lived link to a confirmed object of this user's, or `null`. */
     async viewUrl(userId: string, purpose: UserStoragePurpose, id: string) {
+      const descriptor = await this.view(userId, purpose, id);
+      return descriptor?.url ?? null;
+    },
+
+    /** A short-lived link plus verified storage metadata for a confirmed object of this user's, or `null`. */
+    async view(userId: string, purpose: UserStoragePurpose, id: string) {
       if (!storage) return null;
-      const [row] = await database.select({ objectKey: storedObject.objectKey }).from(storedObject).where(and(
+      const [row] = await database.select({
+        objectKey: storedObject.objectKey,
+        contentType: storedObject.contentType,
+        byteLength: storedObject.byteLength,
+      }).from(storedObject).where(and(
         eq(storedObject.id, id),
         eq(storedObject.userId, userId),
         eq(storedObject.purpose, purpose.name),
         isNotNull(storedObject.confirmedAt),
         isNull(storedObject.releasedAt),
       ));
-      return row ? storage.presignDownload(row.objectKey, purpose.viewSeconds) : null;
+      if (!row) return null;
+      return {
+        url: await storage.presignDownload(row.objectKey, purpose.viewSeconds),
+        contentType: row.contentType,
+        byteLength: row.byteLength,
+      };
     },
 
     /** Reads full bytes of a confirmed object belonging to this user and purpose, or `null`. */

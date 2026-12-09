@@ -36,6 +36,13 @@
       "when": 1795930885966,
       "tag": "0004_subscription_monthly_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796822395812,
+      "tag": "0005_assistant_attachment_refs",
+      "breakpoints": true
     }
   ]
 }

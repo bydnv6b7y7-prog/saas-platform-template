@@ -19,6 +19,8 @@ export const assistantUsageStatusSchema = z.object({
   }).optional(),
   /** False while no model provider key is set; the assistant says so instead of failing silently. */
   configured: z.boolean().default(true),
+  /** MIME types supported natively over object-storage URLs for this account and model; omitted or empty disables attachments. */
+  attachmentMimeTypes: z.array(z.string()).optional(),
   limits: z.object({
     per5Minutes: z.number().int().positive(),
     perDay: z.number().int().positive(),

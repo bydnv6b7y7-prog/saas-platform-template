@@ -69,6 +69,7 @@ async function deleteAssistantHistory(userId: string): Promise<void> {
         scopedAssistantThreadId(userId, thread.id),
         {
           threadId: thread.id,
+          userId,
           remove: async () => {
             const locked = await memory.getThreadById({ threadId: thread.id });
             if (locked && locked.resourceId !== userId) return;

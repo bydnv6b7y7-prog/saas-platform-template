@@ -17,6 +17,7 @@ import {
 import { checkSubscriptionRun } from "../billing/subscription-assistant";
 import { captureRequestError } from "../logging";
 import { agUiAgentRunner } from "./agent-runner";
+import { validateRunAttachments } from "./attachment-refs";
 import { ASSISTANT_AGENT_ID } from "@northwind/product/assistant-contracts";
 
 import { COPILOT_RUNTIME_PATH } from "./constants";
@@ -62,7 +63,7 @@ async function resolvePrincipal(
 }
 
 function fail(
-  status: 401 | 429 | 503,
+  status: 400 | 401 | 429 | 503,
   code: string,
   message: string,
   details?: Record<string, unknown>,
@@ -194,6 +195,18 @@ export function createCopilotRuntimeApp(
     c.set("assistantUserId", userId);
     c.set("assistantAccess", assistantAccess);
     return copilotUserContext.run(userId, next);
+  });
+  app.use(`${COPILOT_RUNTIME_PATH}/agent/:agentId/run`, async (c, next) => {
+    const parsed = RunAgentInputSchema.safeParse(
+      await c.req.raw.clone().json().catch(() => null),
+    );
+    if (parsed.success) {
+      const attachmentError = validateRunAttachments(parsed.data.messages);
+      if (attachmentError) {
+        return fail(attachmentError.status, attachmentError.code, attachmentError.message);
+      }
+    }
+    return next();
   });
   app.use(`${COPILOT_RUNTIME_PATH}/agent/:agentId/run`, async (c, next) => {
     let meter: Awaited<ReturnType<typeof checkSubscriptionRun>>;

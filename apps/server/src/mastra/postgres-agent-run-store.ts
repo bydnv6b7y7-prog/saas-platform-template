@@ -1,5 +1,11 @@
 import { pool } from "@northwind/db";
+import {
+  assistantAttachments,
+  extractAssistantAttachmentId,
+} from "@northwind/product/assistant-contracts";
 import type { BaseEvent } from "@ag-ui/client";
+
+import { assistantAttachmentOrigins } from "./attachment-refs";
 
 export type AgentRunStatus =
   | "running"
@@ -36,6 +42,7 @@ export type AgentRunHeartbeat = {
 
 export type CanonicalThreadDeletion = {
   threadId: string;
+  userId?: string;
   remove: () => Promise<void>;
 };
 
@@ -58,6 +65,8 @@ export interface AgentRunStore {
     agentId: string;
     ownerToken: string;
     leaseMs: number;
+    userId?: string;
+    attachmentIds?: readonly string[];
   }): Promise<StartedAgentRun | null>;
   appendEvent(input: {
     runRecordId: string;
@@ -174,6 +183,8 @@ export class PostgresAgentRunStore implements AgentRunStore {
     agentId: string;
     ownerToken: string;
     leaseMs: number;
+    userId?: string;
+    attachmentIds?: readonly string[];
   }): Promise<StartedAgentRun | null> {
     const result = await this.database.query<{
       id: string;
@@ -181,39 +192,61 @@ export class PostgresAgentRunStore implements AgentRunStore {
       owner_token: string;
       parent_run_id: string | null;
     }>(
-      `INSERT INTO mastra.ag_ui_runs (
-         thread_id,
-         run_id,
-         parent_run_id,
-         agent_id,
-         status,
-         owner_token,
-         lease_expires_at
+      `WITH started AS (
+         INSERT INTO mastra.ag_ui_runs (
+           thread_id,
+           run_id,
+           parent_run_id,
+           agent_id,
+           status,
+           owner_token,
+           lease_expires_at
+         )
+         SELECT $1,
+                $2,
+                (
+                  SELECT run_id
+                    FROM mastra.ag_ui_runs
+                   WHERE thread_id = $1
+                   ORDER BY id DESC
+                   LIMIT 1
+                ),
+                $3,
+                'running',
+                $4::uuid,
+                CURRENT_TIMESTAMP + ($5::double precision * INTERVAL '1 millisecond')
+          WHERE pg_try_advisory_xact_lock(hashtextextended($1, 0))
+            AND pg_try_advisory_xact_lock_shared(hashtextextended($8, 1))
+         ON CONFLICT DO NOTHING
+         RETURNING id, run_id, owner_token, parent_run_id
+       ), live_objects AS (
+         SELECT o.id
+           FROM public.stored_object o
+          WHERE o.user_id = $6
+            AND o.id = ANY($7::uuid[])
+            AND o.purpose = $9
+            AND o.confirmed_at IS NOT NULL
+            AND o.released_at IS NULL
+            AND EXISTS (SELECT FROM started)
+          ORDER BY o.id
+            FOR UPDATE OF o
+       ), recorded AS (
+         INSERT INTO mastra.attachment_run_refs (run_id, attachment_id)
+         SELECT s.id, o.id
+           FROM started s
+          CROSS JOIN live_objects o
        )
-       SELECT $1,
-              $2,
-              (
-                SELECT run_id
-                  FROM mastra.ag_ui_runs
-                 WHERE thread_id = $1
-                 ORDER BY id DESC
-                 LIMIT 1
-              ),
-              $3,
-              'running',
-              $4::uuid,
-              CURRENT_TIMESTAMP + ($5::double precision * INTERVAL '1 millisecond')
-        WHERE pg_try_advisory_xact_lock(hashtextextended($1, 0))
-          AND pg_try_advisory_xact_lock_shared(hashtextextended($6, 1))
-       ON CONFLICT DO NOTHING
-       RETURNING id::text, run_id, owner_token::text, parent_run_id`,
+       SELECT id::text, run_id, owner_token::text, parent_run_id FROM started`,
       [
         input.threadId,
         input.runId,
         input.agentId,
         input.ownerToken,
         input.leaseMs,
+        input.userId ?? null,
+        input.attachmentIds ? [...input.attachmentIds] : [],
         input.canonicalThreadId ?? input.threadId,
+        assistantAttachments.name,
       ],
     );
     const row = result.rows[0];
@@ -407,9 +440,21 @@ export class PostgresAgentRunStore implements AgentRunStore {
     canonical?: CanonicalThreadDeletion,
   ): Promise<DeleteAgentThreadHistoryResult> {
     const client = await this.database.connect();
+    const userId = canonical?.userId ?? null;
+    const origins = assistantAttachmentOrigins();
+    const validIds = (rows: { id: string; source_url: string }[]) =>
+      new Set(
+        rows
+          .filter(
+            (row) =>
+              !row.source_url ||
+              extractAssistantAttachmentId(row.source_url, origins) === row.id,
+          )
+          .map((row) => row.id),
+      );
     try {
       await client.query("BEGIN");
-      // Serialize new runs on this thread with deleting replay + canonical conversation state.
+      // Serialize new runs on this thread with deleting replay, attachment refs, and canonical state.
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [threadId]);
       if (canonical) {
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 1))", [
@@ -430,10 +475,46 @@ export class PostgresAgentRunStore implements AgentRunStore {
         return { active: true, deletedRunCount: 0 };
       }
 
+      // A run claiming the same object and competing last-reference removals
+      // take the same row locks in UUID order. Recheck other refs after waiting.
+      const refs = userId
+        ? await client.query<{ id: string; source_url: string }>(
+            `SELECT o.id, f.source_url
+               FROM mastra.ag_ui_runs r
+               JOIN mastra.attachment_run_refs f ON f.run_id = r.id
+               JOIN public.stored_object o ON o.id = f.attachment_id
+              WHERE r.thread_id = $1
+                AND o.user_id = $2
+                AND o.released_at IS NULL
+                AND o.purpose = $3
+              ORDER BY o.id
+                FOR UPDATE OF o`,
+            [threadId, userId, assistantAttachments.name],
+          )
+        : null;
+      const candidates = refs ? validIds(refs.rows) : new Set<string>();
       const deleted = await client.query(
         "DELETE FROM mastra.ag_ui_runs WHERE thread_id = $1",
         [threadId],
       );
+      if (userId && candidates.size > 0) {
+        const kept = await client.query<{ id: string; source_url: string }>(
+          "SELECT attachment_id AS id, source_url FROM mastra.attachment_run_refs WHERE attachment_id = ANY($1::uuid[])",
+          [[...candidates]],
+        );
+        for (const id of validIds(kept.rows)) candidates.delete(id);
+        if (candidates.size > 0) {
+          await client.query(
+            `UPDATE public.stored_object
+                SET released_at = CURRENT_TIMESTAMP
+              WHERE user_id = $1
+                AND id = ANY($2::uuid[])
+                AND purpose = $3
+                AND released_at IS NULL`,
+            [userId, [...candidates], assistantAttachments.name],
+          );
+        }
+      }
       await canonical?.remove();
       await client.query("COMMIT");
       return { active: false, deletedRunCount: deleted.rowCount ?? 0 };

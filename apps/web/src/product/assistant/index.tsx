@@ -6,6 +6,7 @@ import { useMemo } from "react";
 import { buildAssistantPageContext } from "@/product";
 import { NotesPageTools, NotesToolRenderers } from "@/product/notes/assistant";
 
+export { useAssistantAttachments } from "./attachments";
 export { ConnectedToolReceipts, useConnectedToolReceipts } from "./use-connected-tool-receipts";
 export { AssistantReply, useToolReceiptDisplay } from "./AssistantReply";
 export { assistantActivityRenderers, hasAssistantTerminalNotice } from "./output-limit-activity";

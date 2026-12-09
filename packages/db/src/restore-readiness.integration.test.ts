@@ -39,6 +39,7 @@ describe.skipIf(!url)("restore readiness for this release's actual migrations", 
     "public.prepaid_ledger",
     "public.prepaid_subscription_grant",
     "mastra.ag_ui_events",
+    "mastra.attachment_run_refs",
   ])("a backup missing %s cannot produce a passing report", async (relation) => {
     const client = await pool.connect();
     try {

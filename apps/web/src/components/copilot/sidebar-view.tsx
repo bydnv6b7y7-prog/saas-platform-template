@@ -3,13 +3,13 @@ import {
   CopilotChatInput,
   CopilotChatMessageView,
   CopilotChatView,
-  CopilotSidebarView,
   type CopilotChatInputProps,
   type CopilotChatViewProps,
 } from "@copilotkit/react-core/v2";
 import { LoaderCircle } from "lucide-react";
 import { useEffect, useRef, useState, type ComponentProps } from "react";
 
+import { AttachmentSidebarView } from "./attachment-composer";
 import { focusChatInput, useAssistantControl } from "./context";
 import { AssistantHeader } from "./header";
 import { CopilotSurfaceBridge } from "./surface-bridge";
@@ -56,6 +56,7 @@ const ThreadLoadingInput = Object.assign(
     return (
       <CopilotChatInput
         {...props}
+        onAddFile={undefined}
         onSubmitMessage={undefined}
         sendButton={{ disabled: true }}
         textArea={{
@@ -88,7 +89,7 @@ export const AssistantSidebarView = Object.assign(
 
     return (
       <ConnectedToolReceipts.Provider value={receipts}>
-        <CopilotSidebarView
+        <AttachmentSidebarView
           {...props}
           aria-busy={isConnecting}
           defaultOpen={false}

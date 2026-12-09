@@ -130,4 +130,37 @@ describe("assistant usage route", () => {
       },
     });
   });
+
+  test("advertises URL-native attachment MIME types only when configured, storage-backed, and not text-only", async () => {
+    const access = assistantAccessForPlan("pro", limits);
+    const usage = {
+      ...access,
+      daily: { used: 0, remaining: 100, resetAt: "2028-02-01T00:00:00.000Z" },
+    };
+
+    const enabledApp = createAssistantUsageApp({
+      getSession: async () => ({ user: { id: "user-1" } }),
+      getAccess: async () => access,
+      getUsage: async () => usage,
+      getAllowance: async () => null,
+      isConfigured: () => true,
+      getAttachmentMimeTypes: () => ["image/png", "image/jpeg", "image/webp", "application/pdf"],
+    });
+    const enabledRes = await enabledApp.request("/api/assistant/usage");
+    expect(enabledRes.status).toBe(200);
+    expect(await enabledRes.json()).toMatchObject({
+      attachmentMimeTypes: ["image/png", "image/jpeg", "image/webp", "application/pdf"],
+    });
+
+    const textOnlyApp = createAssistantUsageApp({
+      getSession: async () => ({ user: { id: "subscriber" } }),
+      getAccess: async () => access,
+      getUsage: async () => usage,
+      getAllowance: async () => ({ availableAtomic: "100", expiresAt: null }),
+      isConfigured: () => true,
+      getAttachmentMimeTypes: () => ["image/png", "image/jpeg", "image/webp"],
+    });
+    const textOnlyBody = await (await textOnlyApp.request("/api/assistant/usage")).json();
+    expect(textOnlyBody.attachmentMimeTypes).toBeUndefined();
+  });
 });

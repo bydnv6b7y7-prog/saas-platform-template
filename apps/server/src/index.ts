@@ -43,6 +43,7 @@ import {
 } from "./logging";
 import { agUiAgentRunner } from "./mastra/agent-runner";
 import { registerAssistantAccountCleanup } from "./mastra/account-cleanup";
+import { assistantAttachmentApp } from "./mastra/attachment-routes";
 import { copilotRuntimeApp } from "./mastra/copilot-runtime";
 import { mastra } from "./mastra";
 import { getCopilotModelStatus } from "./mastra/model";
@@ -121,6 +122,7 @@ app.route("/", prepaidTextApp);
 app.route("/", appClientApp);
 
 app.route("/", assistantUsageApp);
+app.route("/", assistantAttachmentApp);
 app.route("/", assistantThreadApp);
 app.route("/", copilotRuntimeApp);
 
@@ -181,6 +183,7 @@ app.get("/readyz", async (c) => {
          AND to_regclass('mastra.mastra_observational_memory') IS NOT NULL
          AND to_regclass('mastra.ag_ui_runs') IS NOT NULL
          AND to_regclass('mastra.ag_ui_events') IS NOT NULL
+         AND to_regclass('mastra.attachment_run_refs') IS NOT NULL
          AND to_regclass('public.stored_object') IS NOT NULL AS mastra_ready`,
     [[...serverProduct.readinessTables, ...(env.SUBSCRIPTION_MONTHLY_POINTS || env.PREPAID_TEXT_CATALOG
       ? PREPAID_WALLET_TABLES.map((table) => "public." + table) : [])]],

@@ -6,7 +6,7 @@ WHERE NOT EXISTS (
     ('public.subscription'), ('public.stored_object'),
     ('public.runtime_settings'), ('public.usage_buckets'),
     ('public.prepaid_ledger'), ('public.prepaid_subscription_grant'),
-    ('mastra.ag_ui_runs'), ('mastra.ag_ui_events')
+    ('mastra.ag_ui_runs'), ('mastra.ag_ui_events'), ('mastra.attachment_run_refs')
   ) AS required(name)
   WHERE to_regclass(required.name) IS NULL
 );

@@ -126,7 +126,7 @@ const defaultDeps: AssistantThreadRouteDeps = {
   deleteReplayHistory: (userId, threadId, remove) =>
     agUiAgentRunner.deleteThreadHistory(
       scopedAssistantThreadId(userId, threadId),
-      { threadId, remove },
+      { threadId, userId, remove },
     ),
 };
 

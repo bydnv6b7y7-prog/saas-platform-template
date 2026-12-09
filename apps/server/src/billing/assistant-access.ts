@@ -172,7 +172,7 @@ export async function getAssistantUsage(
   userId: string,
   access: AssistantAccess,
   read: typeof readUsage = readUsage,
-): Promise<Omit<AssistantUsageStatus, "configured">> {
+): Promise<Omit<AssistantUsageStatus, "configured" | "attachmentMimeTypes">> {
   const subjectHash = privacyHash(userId, env.BETTER_AUTH_SECRET);
   const daily = await read({
     subjectHash,
