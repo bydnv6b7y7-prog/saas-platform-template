@@ -28,7 +28,7 @@ if (!url || !process.env.ADMIN_REPORT_TEST_CHILD) {
   const { importSubscriberReport, observeApplePayment } = await import("@northwind/auth/reporting/apple");
   const { savePayment, publishBatch } = await import("@northwind/auth/reporting/ledger");
   const { createStripeReporting } = await import("@northwind/auth/reporting/stripe");
-  const { growthReport, reportingBacklog, salesReport, transactionPage } = await import("./admin-reporting");
+  const { growthReport, integrationActivity, reportingBacklog, salesReport, transactionPage } = await import("./admin-reporting");
   const { router } = await import("./index");
   const { platformRouters } = await import("./routers/index");
   const caller = (role: string, impersonatedBy?: string) => router(platformRouters).createCaller({
@@ -109,6 +109,31 @@ if (!url || !process.env.ADMIN_REPORT_TEST_CHILD) {
       expect(page.page).toBe(0);
       expect(page.users.find((item) => item.id === "boot")?.permissions.ban).toBe(false);
       expect((await caller("support").adminUsers.detail({ userId: "member" })).billing.hasAccess).toBe(false);
+    });
+
+    test("operations shows only successful in-scope activity on or before the observation time", async () => {
+      const bound = { ...scope, account: "acct_activity", vendorApp: "18/88", app: "example.activity" };
+      const now = new Date("2025-04-01T12:00:00Z");
+      const good = new Date("2025-03-31T10:00:00Z");
+      await pool.query(`insert into report_batch (source, scope, day, digest, format, rows, active, imported_at) values
+        ('stripe', 'acct_activity', '2025-03-29', 'ok', 'v1', 0, true, $1),
+        ('stripe', 'acct_activity', '2025-03-30', 'old', 'v1', 0, false, $2),
+        ('stripe', 'acct_activity', '2025-04-01', 'open', 'v1', 0, true, $2),
+        ('stripe', 'acct_wrong', '2025-03-30', 'wrong', 'v1', 0, true, $2),
+        ('apple', '18/88', '2025-03-30', 'future', 'v1', 0, true, '2025-04-02'),
+        ('apple', '18/89', '2025-03-30', 'other', 'v1', 0, true, $2)`, [good, now]);
+      for (const [bundle, environment, status, processed] of [
+        [bound.app, "Production", "done", good], [bound.app, "Sandbox", "done", now],
+        [bound.app, "Production", "dead", now], ["other.app", "Production", "done", now],
+      ]) {
+        await pool.query(`insert into iap_notification (id, bundle_id, environment, notification_uuid, type, status, processed_at)
+          values (gen_random_uuid(), $1, $2, gen_random_uuid(), 'TEST', $3, $4)`, [bundle, environment, status, processed]);
+      }
+      expect(await integrationActivity(db, bound, now)).toEqual([
+        { service: "stripe", at: good }, { service: "packs", at: null },
+        { service: "apple", at: good }, { service: "appleReports", at: null },
+      ]);
+      expect(await integrationActivity(db, { ...bound, production: false }, now)).toEqual([]);
     });
 
     test("Apple Subscriber Report replay, zero-unit refunds, reversals and replacing an entire day", async () => {
@@ -230,6 +255,7 @@ if (!url || !process.env.ADMIN_REPORT_TEST_CHILD) {
       expect((await db.execute(overdueOrderQuery(false))).rows).toHaveLength(0);
       await Promise.all([store.fulfill(payment), store.fulfill(payment)]);
       expect(await queue()).toHaveLength(0);
+      expect((await integrationActivity(db, scope)).find((item) => item.service === "packs")?.at).toBeInstanceOf(Date);
       expect((await pool.query("select 1 from prepaid_ledger where order_id=$1 and kind='grant'", [order.id])).rows).toHaveLength(1);
     });
 

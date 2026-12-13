@@ -37,6 +37,8 @@ Lifecycle of a user upload:
 5. `release`: called by the product in the same transaction when it deletes the linked row;
 6. Hourly cleanup: deletes objects and rows that were released, whose account was deleted (`user_id` set to null by the foreign key), or that were not confirmed within an hour. Rows whose deletion fails are kept until the next run.
 
+Assistant uploads can be confirmed before the user sends a message. After one hour, the hourly cleanup locks each eligible object and checks for run references again before releasing it. This returns quota for abandoned drafts. A reference from any conversation keeps the object alive.
+
 Integrating a product takes three steps: define a `UserStoragePurpose`; mount `createUploadRouter(purpose)` on the product router; call `userObjects.release(ids, transaction)` when deleting the linked row.
 
 ## 3. Browser-direct uploads need CORS

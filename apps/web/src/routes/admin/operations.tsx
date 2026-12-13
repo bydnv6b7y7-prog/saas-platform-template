@@ -25,6 +25,10 @@ const setupLabels = {
   appleReports: "App Store sales reports", posthogWrite: "PostHog events", posthogRead: "PostHog aggregates",
   posthogDelete: "PostHog deletion", email: "Email", social: "Social sign-in", storage: "Object storage", model: "Model provider",
 };
+const activityLabels = {
+  stripe: "Stripe reconciliation", packs: "Point pack credit",
+  apple: "App Store notification processed", appleReports: "App Store sales import",
+};
 function Operations() {
   const trpc = useTRPC();
   const { access } = Route.useRouteContext();
@@ -87,13 +91,20 @@ function Operations() {
           {data.admin && (
             <section className={panel + " px-5"}>
               <h2 className="pt-5 text-lg font-semibold tracking-tight">Integrations</h2>
-              <p className={muted}>Configured services may still require a connection check.</p>
+              <p className={muted}>Configured services may still require a connection check. Times show the last successful operation on record.</p>
               <dl className="mt-2 divide-y text-sm">
                 {Object.entries(data.admin.integrations).map(([key, value]) => {
                   const status = typeof value === "boolean" ? value ? "configured" : "disabled" : value;
+                  const activity = data.admin?.activity.find((entry) => entry.service === key);
                   return (
-                    <div className="flex min-h-12 items-center justify-between gap-2" key={key}>
-                      <dt>{setupLabels[key as keyof typeof setupLabels]}</dt>
+                    <div className="flex min-h-12 items-center justify-between gap-2 py-2" key={key}>
+                      <dt>{setupLabels[key as keyof typeof setupLabels]}
+                        {activity && status !== "disabled" && (
+                          <span className="mt-1 block text-xs text-muted-foreground">
+                            {activityLabels[activity.service]} · {activity.at ? formatUtcDateTime(activity.at) : "Unknown"}
+                          </span>
+                        )}
+                      </dt>
                       <dd><Badge className="capitalize" variant={status === "verified" ? "success" :
                         status === "unknown" || status === "misconfigured" ? "warning" : "secondary"}>{status}</Badge></dd>
                     </div>

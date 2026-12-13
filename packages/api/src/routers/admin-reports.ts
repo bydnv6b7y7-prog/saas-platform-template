@@ -9,7 +9,7 @@ import { growthInput, salesInput, transactionsInput } from "@northwind/env/admin
 import { env } from "@northwind/env/server";
 import { z } from "zod";
 
-import { growthReport, reportingBacklog, reportingScope, salesReport, transactionPage } from "../admin-reporting";
+import { growthReport, integrationActivity, reportingBacklog, reportingScope, salesReport, transactionPage } from "../admin-reporting";
 import { protectedProcedure, requireAdminPermission, router } from "../index";
 import { behaviorReport, endpointState, type ProductAction } from "../posthog-aggregates";
 
@@ -81,6 +81,7 @@ export function createAdminReportsRouter(action: ProductAction | null = null) {
           issues: { ...issues!, orders: orders[0]?.total ?? 0 },
           orders: orders.map(({ id, userId, state, since }) => ({ id, userId, state, since })),
           backlog: await reportingBacklog(db, scope),
+          activity: await integrationActivity(db, scope),
           integrations: {
             stripe: !stripeBilling.configured ? "disabled" : !stripeBilling.livemode ? "test" : scope.account ? "verified" : "unknown",
             packs: !!env.PREPAID_STRIPE_WEBHOOK_SECRET && !!env.PREPAID_TEXT_CATALOG,

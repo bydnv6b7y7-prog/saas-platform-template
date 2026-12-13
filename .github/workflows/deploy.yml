@@ -109,11 +109,9 @@ jobs:
           set -euo pipefail
           defaults="$(bun -e 'const h = await import("./packages/env/src/posthog-hosts.ts"); console.log(h.POSTHOG_BROWSER_PROXY_HOST + " " + h.POSTHOG_INGESTION_HOST)')"
           read -r browser_default server_default <<< "${defaults}"
-          require_worker="$(bun -e 'const d = await import("./packages/product/src/deployment-worker.ts"); console.log(d.productWorker ? "true" : "false")')"
           echo "VITE_POSTHOG_HOST=${VITE_POSTHOG_HOST:-${browser_default}}" >> "${GITHUB_ENV}"
           echo "POSTHOG_HOST=${POSTHOG_HOST:-${server_default}}" >> "${GITHUB_ENV}"
           echo "POSTHOG_BROWSER_DEFAULT=${browser_default}" >> "${GITHUB_ENV}"
-          echo "REQUIRE_WORKER=${require_worker}" >> "${GITHUB_ENV}"
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - name: Validate release files

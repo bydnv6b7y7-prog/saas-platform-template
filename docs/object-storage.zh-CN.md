@@ -37,6 +37,8 @@
 5. `release`：产品删除关联行时，在同一事务里调用；
 6. 每小时清理：删除已释放的、账号已删除的（`user_id` 被外键置空）、以及一小时内未确认的对象和行。删除失败的行保留到下次。
 
+助手附件可能在用户发送消息前就完成确认。每小时的清理任务会锁定确认已超过一小时的未发送附件，重新检查会话引用后释放额度。只要还有会话引用该附件，就会保留文件。
+
 产品接入只需三步：定义 `UserStoragePurpose`；在产品 router 挂 `createUploadRouter(purpose)`；删除关联行时调用 `userObjects.release(ids, transaction)`。
 
 ## 3. 浏览器直传需要 CORS

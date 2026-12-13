@@ -101,6 +101,33 @@ export function reportingBacklog(database: typeof db, scope: ReportScope, now = 
   }, snapshot);
 }
 
+/** Timestamps of durable, in-scope operations. A configured key alone proves no successful activity. */
+export async function integrationActivity(database: Database, scope: ReportScope, now = new Date()) {
+  if (!scope.production) return [];
+  const today = reportDay(now, SALES_ZONE);
+  const at = now.toISOString();
+  const [row] = (await database.execute<{
+    stripe: string | null; appleReports: string | null; apple: string | null; packs: string | null;
+  }>(sql`select
+    (select max(imported_at) from report_batch where source = 'stripe' and scope = ${scope.account}
+      and active and day < ${today} and imported_at <= ${at}) as stripe,
+    (select max(imported_at) from report_batch where source = 'apple' and scope = ${scope.vendorApp}
+      and active and day < ${today} and imported_at <= ${at}) as "appleReports",
+    (select max(processed_at) from iap_notification where bundle_id = ${scope.app}
+      and environment = 'Production' and status = 'done' and processed_at <= ${at}) as apple,
+    (select max(l.created_at) from prepaid_ledger l join prepaid_order o on l.order_id = o.id
+      where o.live and l.kind = 'grant' and l.created_at <= ${at}) as packs`)).rows;
+  const services = {
+    stripe: scope.stripe && !!scope.account, packs: scope.packs,
+    apple: scope.apple, appleReports: !!scope.vendorApp,
+  };
+  return (Object.keys(services) as Array<keyof typeof services>)
+    .filter((service) => services[service]).map((service) => {
+      const value = row![service];
+      return { service, at: value ? new Date(value) : null };
+    });
+}
+
 async function salesWindow(database: Database, scope: ReportScope, filter: SalesInput) {
   const products: Record<SalesChannel, readonly string[]> = {
     subscription: [paidPlans.month.id, paidPlans.year.id],

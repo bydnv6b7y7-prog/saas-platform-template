@@ -27,6 +27,8 @@ supports account creation must let people delete their account.
 3. Configure both `POSTHOG_PERSONAL_API_KEY` and `POSTHOG_PROJECT_ID` for deletion. Keep the delete key separate from the ingestion token and the reporting key. After acceptance, allow at least 24 hours before checking the UUID, completion time and whether the identity has reappeared.
 4. Run `bun run admin:review-cleanup` periodically. It reads remote status and updates local tasks. Verified tasks lose their direct references and are kept for 30 days. After 30 days unresolved tasks lose sensitive references and remain marked expired for manual review. Investigate assistant cleanup failures separately. See [operations and recovery](./admin-implementation.zh-CN.md) (Chinese).
 
+The assistant checks that the account still exists when admitting a run. Each run stores a one-way owner digest so cleanup can also find interrupted first messages that never created a memory thread. A live run or an error clearing replay or memory leaves an open review task. Check it after the run ends and before its recovery reference expires.
+
 ## Deleted vs retained
 
 | Deleted (cascade or explicit) | Retained by design |
