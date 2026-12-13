@@ -23,8 +23,33 @@ export class UploadRefused extends Error {
 
 /** An upload never confirmed within this long is deleted (and stops counting against the quota). */
 const UNCONFIRMED_SECONDS = 3_600;
+export const CONFIRMED_DRAFT_MINUTES = 60;
 
 type Executor = Pick<typeof db, "update">;
+
+/**
+ * A confirmation can outlive a cancelled or rejected submission. Each product supplies
+ * its reference query, correlated with stored_object.id, and locks the object on bind.
+ */
+export async function releaseExpiredDrafts(
+  database: typeof db, purpose: UserStoragePurpose, references: ReturnType<typeof sql>, batch = 200,
+) {
+  return database.transaction(async (tx) => {
+    const { rows } = await tx.execute<{ id: string }>(sql`
+      SELECT id FROM public.stored_object
+       WHERE purpose = ${purpose.name} AND user_id IS NOT NULL AND released_at IS NULL
+         AND confirmed_at < CURRENT_TIMESTAMP - ${CONFIRMED_DRAFT_MINUTES}::int * INTERVAL '1 minute'
+         AND NOT EXISTS (${references})
+       ORDER BY id LIMIT ${batch} FOR UPDATE SKIP LOCKED`);
+    if (!rows.length) return 0;
+    // A writer could have committed a reference just as the first statement took
+    // its lock. Recheck in a fresh snapshot before releasing quota and bytes.
+    const released = await tx.update(storedObject).set({ releasedAt: sql`CURRENT_TIMESTAMP` })
+      .where(and(inArray(storedObject.id, rows.map(({ id }) => id)), sql`NOT EXISTS (${references})`))
+      .returning({ id: storedObject.id });
+    return released.length;
+  });
+}
 
 /**
  * Uploads that belong to a signed-in user (docs/object-storage.md): reserve a

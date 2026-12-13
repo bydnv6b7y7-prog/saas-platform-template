@@ -324,7 +324,7 @@ const mastraRetention = startMastraRetentionScheduler();
 const appStoreMaintenance = appStoreBilling.service ? startAppStoreMaintenance(appStoreBilling.service) : null;
 // Timers are unref'd: shutdown does not wait for them, and an interrupted
 // clean-up simply resumes from its ledger next time.
-const stopStorageCleanup = objectStorage ? startStorageCleanup() : null;
+const stopStorageCleanup = objectStorage ? startStorageCleanup(serverProduct.releaseExpiredDrafts) : null;
 
 logInfo("server_started", { port: server.port, sha: env.BUILD_SHA });
 

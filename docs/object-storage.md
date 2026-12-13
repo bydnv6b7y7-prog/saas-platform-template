@@ -37,9 +37,9 @@ Lifecycle of a user upload:
 5. `release`: called by the product in the same transaction when it deletes the linked row;
 6. Hourly cleanup: deletes objects and rows that were released, whose account was deleted (`user_id` set to null by the foreign key), or that were not confirmed within an hour. Rows whose deletion fails are kept until the next run.
 
-Assistant uploads can be confirmed before the user sends a message. After one hour, the hourly cleanup locks each eligible object and checks for run references again before releasing it. This returns quota for abandoned drafts. A reference from any conversation keeps the object alive.
+Assistant and Notes uploads can be confirmed before a message or note is saved. One hour after first confirmation the upload becomes eligible for hourly cleanup. The job locks each eligible object and rechecks run or note references before releasing it. This returns quota for abandoned drafts. If cleanup wins a race with saving a note, the client must upload the attachment again.
 
-Integrating a product takes three steps: define a `UserStoragePurpose`; mount `createUploadRouter(purpose)` on the product router; call `userObjects.release(ids, transaction)` when deleting the linked row.
+Define a `UserStoragePurpose`, mount `createUploadRouter(purpose)`, and call `userObjects.release(ids, transaction)` when deleting a linked row. For uploads confirmed before submission, provide the product reference query to `releaseExpiredDrafts` from `serverProduct.releaseExpiredDrafts`. Lock and verify the object in the same transaction that creates its reference.
 
 ## 3. Browser-direct uploads need CORS
 

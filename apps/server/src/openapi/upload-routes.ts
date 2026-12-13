@@ -1,6 +1,7 @@
 import { auth } from "@northwind/auth";
 import { resolveUserStoragePlan } from "@northwind/api/routers/uploads";
 import {
+  CONFIRMED_DRAFT_MINUTES,
   UploadRefused,
   userObjects,
   type Plan,
@@ -233,7 +234,8 @@ export function createRestUploadApp(options: RestUploadRouteOptions) {
     tags: [tag],
     summary: `Confirm a direct-to-storage upload for ${purpose.name}`,
     description:
-      "Verifies object presence, declared size, content type, and file magic bytes in storage. Cookie-authenticated write endpoint requiring a trusted `Origin` header.",
+      "Verifies object presence, declared size, content type, and file magic bytes in storage. Cookie-authenticated write endpoint requiring a trusted `Origin` header. " +
+      `Reference this upload within ${CONFIRMED_DRAFT_MINUTES} minutes of its first confirmation. Unreferenced drafts may then be removed by hourly cleanup.`,
     security: COOKIE_AUTH_SECURITY,
     request: {
       params: idParamSchema,

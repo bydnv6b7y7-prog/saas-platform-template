@@ -901,7 +901,7 @@ paths:
       tags:
         - Assistant
       summary: Confirm a direct-to-storage upload for assistant-attachment
-      description: "Verifies object presence, declared size, content type, and file magic bytes in storage. Cookie-authenticated write endpoint requiring a trusted `Origin` header."
+      description: "Verifies object presence, declared size, content type, and file magic bytes in storage. Cookie-authenticated write endpoint requiring a trusted `Origin` header. Reference this upload within 60 minutes of its first confirmation. Unreferenced drafts may then be removed by hourly cleanup."
       security:
         - cookieAuth: []
       parameters:
@@ -1235,7 +1235,7 @@ paths:
       tags:
         - Notes
       summary: Confirm a direct-to-storage upload for note-attachment
-      description: "Verifies object presence, declared size, content type, and file magic bytes in storage. Cookie-authenticated write endpoint requiring a trusted `Origin` header."
+      description: "Verifies object presence, declared size, content type, and file magic bytes in storage. Cookie-authenticated write endpoint requiring a trusted `Origin` header. Reference this upload within 60 minutes of its first confirmation. Unreferenced drafts may then be removed by hourly cleanup."
       security:
         - cookieAuth: []
       parameters:

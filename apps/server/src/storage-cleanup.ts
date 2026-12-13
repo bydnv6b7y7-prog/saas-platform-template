@@ -11,12 +11,13 @@ type Purge = () => Promise<{ deleted: number; failed: number }>;
  * own, so an account deletion is honoured within the hour even when nothing
  * else happens. Several instances may run it; deleting twice is harmless.
  */
-export function startStorageCleanup(purges: Record<string, Purge> = {
+export function startStorageCleanup(releaseProductDrafts: () => Promise<number>, purges: Record<string, Purge> = {
   app_feedback_screenshot: purgeFeedbackScreenshots,
   user_object: async () => {
-    await releaseExpiredAssistantDrafts().catch((error) =>
-      captureRequestError(error, { operation: "assistant_draft_purge" }),
-    );
+    await Promise.all([
+      releaseExpiredAssistantDrafts().catch((error) => captureRequestError(error, { operation: "assistant_draft_purge" })),
+      releaseProductDrafts().catch((error) => captureRequestError(error, { operation: "product_draft_purge" })),
+    ]);
     return userObjects.purge();
   },
 }) {

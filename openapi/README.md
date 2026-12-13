@@ -38,7 +38,7 @@ let client = Client(
 ```
 
 3. Attach a small `ClientMiddleware` that adds the API/auth origin in the `Origin` header on mutating methods (`POST`, `PATCH`, `DELETE`), matching [`docs/native-ios-auth.md`](../docs/native-ios-auth.md).
-4. Upload attachment bytes directly to the returned presigned `PUT` URL using an ephemeral `URLSession` (`upload(for:fromFile:)` without cookies), then call the matching confirm endpoint.
+4. Upload attachment bytes directly to the returned presigned `PUT` URL using an ephemeral `URLSession` (`upload(for:fromFile:)` without cookies), then call the matching confirm endpoint. Send the message or save the note within one hour of first confirmation. If an abandoned upload expires, reserve and upload it again.
 5. Cache downloaded chat attachments from `GET /api/assistant/attachments/{id}` by attachment UUID rather than the short-lived `302` redirect URL.
 
 ## Intentionally Outside OpenAPI

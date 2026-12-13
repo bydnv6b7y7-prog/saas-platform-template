@@ -9,7 +9,7 @@ import {
   listNotesResultSchema,
   toListNotesResult,
 } from "@northwind/product/assistant-contracts";
-import { readNotes } from "@northwind/product/routers/notes";
+import { readNotes, releaseExpiredNoteDrafts } from "@northwind/product/routers/notes";
 import { Agent } from "@mastra/core/agent";
 import { MASTRA_RESOURCE_ID_KEY } from "@mastra/core/request-context";
 import { createTool } from "@mastra/core/tools";
@@ -68,6 +68,7 @@ export const serverProduct = {
   serviceName: "api",
   /** Tables whose absence means product migrations have not been applied (/readyz). */
   readinessTables: ["note"] as string[],
+  releaseExpiredDrafts: releaseExpiredNoteDrafts,
   /** Product REST + OpenAPI 3.0.3 routes mounted on `/` and included in `openapi/openapi.yaml`. */
   createRestApp: () => createNotesRestApp(),
   /** Extra fields on the GET / status document. */

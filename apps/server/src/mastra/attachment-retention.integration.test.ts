@@ -11,6 +11,7 @@ const url = process.env.ATTACHMENT_RETENTION_TEST_DATABASE_URL;
 
 describe.skipIf(!url)("assistant attachment reference-counted retention (PostgreSQL)", () => {
   let pool: ReturnType<typeof connectTestDatabase>["pool"];
+  let db: ReturnType<typeof connectTestDatabase>["db"];
   let store: PostgresAgentRunStore;
 
   beforeAll(async () => {
@@ -21,7 +22,7 @@ describe.skipIf(!url)("assistant attachment reference-counted retention (Postgre
     ) {
       throw new Error("Attachment retention test requires its own local test database");
     }
-    pool = connectTestDatabase(url!).pool;
+    ({ pool, db } = connectTestDatabase(url!));
     await applyAllMigrations(pool);
     store = new PostgresAgentRunStore(pool);
 
@@ -241,7 +242,7 @@ describe.skipIf(!url)("assistant attachment reference-counted retention (Postgre
     try {
       await writer.query("BEGIN");
       await writer.query("SELECT FROM stored_object WHERE id = $1 FOR UPDATE", [locked]);
-      await releaseExpiredAssistantDrafts(pool);
+      await releaseExpiredAssistantDrafts(db);
       expect(await isReleased(abandoned)).toBe(true);
       for (const id of [fresh, locked, used, note, pending]) expect(await isReleased(id)).toBe(false);
       await writer.query("INSERT INTO mastra.attachment_run_refs (run_id, attachment_id) VALUES ($1, $2)", [run!.id, locked]);
@@ -250,7 +251,7 @@ describe.skipIf(!url)("assistant attachment reference-counted retention (Postgre
       await writer.query("ROLLBACK");
       writer.release();
     }
-    expect(await releaseExpiredAssistantDrafts(pool)).toBe(0);
+    expect(await releaseExpiredAssistantDrafts(db)).toBe(0);
     expect(await isReleased(locked)).toBe(false);
   });
 

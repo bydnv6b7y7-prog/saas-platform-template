@@ -1,8 +1,8 @@
 import { adminProcedure, protectedProcedure, router } from "@northwind/api";
 import { booleanGate } from "@northwind/api/routers/feature-flags";
 import { createUploadRouter } from "@northwind/api/routers/uploads";
-import { userObjects } from "@northwind/api/user-objects";
-import { and, db, desc, eq, sql } from "@northwind/db";
+import { releaseExpiredDrafts, userObjects } from "@northwind/api/user-objects";
+import { and, db, desc, eq, isNotNull, isNull, sql } from "@northwind/db";
 import { storedObject } from "@northwind/db/schema/stored-object";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
@@ -39,6 +39,11 @@ function canCreateNote(user: NoteAuthor, platform: "web" | "api") {
   return booleanGate(NOTE_CREATION_GATE, user, platform, true);
 }
 
+export function releaseExpiredNoteDrafts() {
+  return releaseExpiredDrafts(db, noteAttachments,
+    sql`SELECT FROM ${note} WHERE ${note.attachmentId} = ${storedObject.id}`);
+}
+
 /** Creates an owned note after confirming any attached upload and enforcing the per-user note cap. */
 export async function createOwnedNote(user: NoteAuthor, input: NewNote, platform: "web" | "api"): Promise<{ id: string }> {
   if (!await canCreateNote(user, platform)) throw new NoteDomainError("creation_disabled");
@@ -54,6 +59,15 @@ export async function createOwnedNote(user: NoteAuthor, input: NewNote, platform
       const [counted] = await tx.select({ total: sql<number>`count(*)::int` }).from(note).where(eq(note.userId, userId));
       if ((counted?.total ?? 0) >= NOTE_LIMITS.perUser) {
         throw new NoteDomainError("too_many_notes");
+      }
+      if (input.attachmentId) {
+        // A cleanup can win after the bytes were confirmed. Lock and recheck before binding.
+        const [attachment] = await tx.select({ id: storedObject.id }).from(storedObject).where(and(
+          eq(storedObject.id, input.attachmentId), eq(storedObject.userId, userId),
+          eq(storedObject.purpose, noteAttachments.name), isNotNull(storedObject.confirmedAt),
+          isNull(storedObject.releasedAt),
+        )).for("update");
+        if (!attachment) throw new NoteDomainError("attachment_unavailable");
       }
       const [created] = await tx.insert(note).values({ ...input, userId }).returning({ id: note.id });
       return created!;
