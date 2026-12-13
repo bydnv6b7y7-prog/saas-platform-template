@@ -4,6 +4,7 @@ import {
   extractAssistantAttachmentId,
 } from "@northwind/product/assistant-contracts";
 import type { BaseEvent } from "@ag-ui/client";
+import { createHash } from "node:crypto";
 
 import { assistantAttachmentOrigins } from "./attachment-refs";
 
@@ -109,6 +110,27 @@ function decodeEvent(value: unknown): BaseEvent {
   return decoded as BaseEvent;
 }
 
+function replayOwnerScope(userId: string) {
+  return createHash("sha256").update("assistant-replay\0").update(userId).digest();
+}
+
+/** Called after the account delete commits. A still-running writer needs operator follow-up. */
+export async function eraseDeletedUserReplays(userId: string, database = pool) {
+  const scope = replayOwnerScope(userId);
+  await database.query(
+    `DELETE FROM mastra.ag_ui_runs
+      WHERE owner_scope = $1 AND NOT EXISTS (SELECT FROM public."user" WHERE id = $2)
+        AND (status NOT IN ('running', 'finalizing') OR lease_expires_at <= CURRENT_TIMESTAMP)`,
+    [scope, userId],
+  );
+  // Only enumerate memory after every writer is fenced, including runs without a Mastra thread.
+  const remaining = await database.query(
+    `SELECT 1 FROM mastra.ag_ui_runs WHERE owner_scope = $1 LIMIT 1`,
+    [scope],
+  );
+  if (remaining.rowCount) throw new Error("Assistant conversation is still running.");
+}
+
 /**
  * PostgreSQL persistence for CopilotKit's AgentRunner contract.
  *
@@ -186,14 +208,19 @@ export class PostgresAgentRunStore implements AgentRunStore {
     userId?: string;
     attachmentIds?: readonly string[];
   }): Promise<StartedAgentRun | null> {
+    if (!input.userId) throw new Error("Authenticated assistant owner required.");
+    // A concurrent account deletion must see this committed run or prevent it starting.
     const result = await this.database.query<{
       id: string;
       run_id: string;
       owner_token: string;
       parent_run_id: string | null;
     }>(
-      `WITH started AS (
+      `WITH account AS (
+         SELECT id FROM public."user" WHERE id = $6 FOR KEY SHARE
+       ), started AS (
          INSERT INTO mastra.ag_ui_runs (
+           owner_scope,
            thread_id,
            run_id,
            parent_run_id,
@@ -202,7 +229,8 @@ export class PostgresAgentRunStore implements AgentRunStore {
            owner_token,
            lease_expires_at
          )
-         SELECT $1,
+         SELECT $10,
+                $1,
                 $2,
                 (
                   SELECT run_id
@@ -215,6 +243,7 @@ export class PostgresAgentRunStore implements AgentRunStore {
                 'running',
                 $4::uuid,
                 CURRENT_TIMESTAMP + ($5::double precision * INTERVAL '1 millisecond')
+           FROM account
           WHERE pg_try_advisory_xact_lock(hashtextextended($1, 0))
             AND pg_try_advisory_xact_lock_shared(hashtextextended($8, 1))
          ON CONFLICT DO NOTHING
@@ -243,10 +272,11 @@ export class PostgresAgentRunStore implements AgentRunStore {
         input.agentId,
         input.ownerToken,
         input.leaseMs,
-        input.userId ?? null,
+        input.userId,
         input.attachmentIds ? [...input.attachmentIds] : [],
         input.canonicalThreadId ?? input.threadId,
         assistantAttachments.name,
+        replayOwnerScope(input.userId),
       ],
     );
     const row = result.rows[0];

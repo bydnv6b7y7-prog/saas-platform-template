@@ -47,13 +47,17 @@ export async function createOwnedNote(user: NoteAuthor, input: NewNote, platform
   if (input.attachmentId && !await userObjects.confirm(userId, noteAttachments, input.attachmentId)) {
     throw new NoteDomainError("attachment_unavailable");
   }
-  const [counted] = await db.select({ total: sql<number>`count(*)::int` }).from(note).where(eq(note.userId, userId));
-  if ((counted?.total ?? 0) >= NOTE_LIMITS.perUser) {
-    throw new NoteDomainError("too_many_notes");
-  }
   try {
-    const [created] = await db.insert(note).values({ userId, ...input }).returning({ id: note.id });
-    return created!;
+    return await db.transaction(async (tx) => {
+      // REST and tRPC share the last slot. Count in a fresh snapshot after acquiring the lock.
+      await tx.execute(sql`select pg_advisory_xact_lock(816, hashtext(${userId}))`);
+      const [counted] = await tx.select({ total: sql<number>`count(*)::int` }).from(note).where(eq(note.userId, userId));
+      if ((counted?.total ?? 0) >= NOTE_LIMITS.perUser) {
+        throw new NoteDomainError("too_many_notes");
+      }
+      const [created] = await tx.insert(note).values({ ...input, userId }).returning({ id: note.id });
+      return created!;
+    });
   } catch (error) {
     // The unique attachment_id: one upload belongs to one note.
     if ((error as { cause?: { code?: string } }).cause?.code === "23505") {

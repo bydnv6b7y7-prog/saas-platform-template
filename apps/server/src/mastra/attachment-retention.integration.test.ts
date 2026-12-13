@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { EventType } from "@ag-ui/client";
 import { applyAllMigrations, connectTestDatabase } from "@northwind/db/testing";
 
-import { PostgresAgentRunStore } from "./postgres-agent-run-store";
+import { releaseExpiredAssistantDrafts } from "./attachment-retention";
+import { eraseDeletedUserReplays, PostgresAgentRunStore } from "./postgres-agent-run-store";
 import { scopedAssistantThreadId } from "./user-scoped-runner";
 
 const url = process.env.ATTACHMENT_RETENTION_TEST_DATABASE_URL;
@@ -49,7 +50,7 @@ describe.skipIf(!url)("assistant attachment reference-counted retention (Postgre
         input.purpose ?? "assistant-attachment",
         input.userId,
         `${input.purpose ?? "assistant-attachment"}/test/2026-12/${input.id}.png`,
-        input.confirmed === false ? null : new Date("2026-12-09T00:00:00Z"),
+        input.confirmed === false ? null : new Date(Date.now() - 7_200_000),
       ],
     );
   }
@@ -157,6 +158,7 @@ describe.skipIf(!url)("assistant attachment reference-counted retention (Postgre
     const threadId = scopedAssistantThreadId("user-a", "thread-trigger");
     const run = await store.startRun({
       canonicalThreadId: "thread-trigger",
+      userId: "user-a",
       threadId,
       runId: "run-trigger",
       agentId: "assistant",
@@ -215,5 +217,68 @@ describe.skipIf(!url)("assistant attachment reference-counted retention (Postgre
     });
     expect(del).toEqual({ active: false, deletedRunCount: 1 });
     expect(await isReleased(triggerAttachment)).toBe(true);
+  });
+
+  test("an expired draft releases quota without deleting fresh, locked, referenced or unrelated uploads", async () => {
+    const abandoned = randomUUID();
+    const fresh = randomUUID();
+    const locked = randomUUID();
+    const used = randomUUID();
+    const note = randomUUID();
+    const pending = randomUUID();
+    for (const id of [abandoned, fresh, locked, used]) await seedObject({ id, userId: "user-a" });
+    await seedObject({ id: note, userId: "user-a", purpose: "note-attachment" });
+    await seedObject({ id: pending, userId: "user-a", confirmed: false });
+    await pool.query("UPDATE stored_object SET confirmed_at = now() WHERE id = $1", [fresh]);
+    const threadId = scopedAssistantThreadId("user-a", "draft");
+    const run = await store.startRun({
+      threadId, runId: "draft", userId: "user-a", agentId: "assistant",
+      ownerToken: randomUUID(), leaseMs: 15_000, attachmentIds: [used],
+    });
+    expect(run).not.toBeNull();
+    await store.finishRun({ runRecordId: run!.id, ownerToken: run!.ownerToken, expectedStatus: "running", status: "completed" });
+    const writer = await pool.connect();
+    try {
+      await writer.query("BEGIN");
+      await writer.query("SELECT FROM stored_object WHERE id = $1 FOR UPDATE", [locked]);
+      await releaseExpiredAssistantDrafts(pool);
+      expect(await isReleased(abandoned)).toBe(true);
+      for (const id of [fresh, locked, used, note, pending]) expect(await isReleased(id)).toBe(false);
+      await writer.query("INSERT INTO mastra.attachment_run_refs (run_id, attachment_id) VALUES ($1, $2)", [run!.id, locked]);
+      await writer.query("COMMIT");
+    } finally {
+      await writer.query("ROLLBACK");
+      writer.release();
+    }
+    expect(await releaseExpiredAssistantDrafts(pool)).toBe(0);
+    expect(await isReleased(locked)).toBe(false);
+  });
+
+  test("account erasure finds first-run events without a canonical thread and fences late admissions", async () => {
+    const owner = randomUUID();
+    await pool.query(`INSERT INTO public."user" (id, name, email) VALUES ($1, 'Deleted', 'deleted@example.test')`, [owner]);
+    const start = (userId: string, id: string) => store.startRun({
+      userId, threadId: scopedAssistantThreadId(userId, id), canonicalThreadId: id,
+      runId: randomUUID(), agentId: "assistant", ownerToken: randomUUID(), leaseMs: 60_000,
+    });
+    const interrupted = (await start(owner, "no-memory"))!;
+    const active = (await start(owner, "active"))!;
+    const other = (await start("user-b", "no-memory"))!;
+    for (const run of [interrupted, active, other]) {
+      await store.appendEvent({
+        runRecordId: run.id, ownerToken: run.ownerToken, sequence: 0,
+        event: { type: EventType.RUN_STARTED, input: { messages: [{ role: "user", content: "draft" }] } } as never,
+      });
+    }
+    await pool.query("UPDATE mastra.ag_ui_runs SET lease_expires_at = now() - interval '1 second' WHERE id = $1", [interrupted.id]);
+    await pool.query('DELETE FROM public."user" WHERE id = $1', [owner]);
+    await expect(eraseDeletedUserReplays(owner, pool)).rejects.toThrow("still running");
+    expect(await store.loadRunEvents(interrupted.id)).toHaveLength(0);
+    expect(await store.loadRunEvents(active.id)).toHaveLength(1);
+    expect(await start(owner, "after-deletion")).toBeNull();
+    await store.finishRun({ runRecordId: active.id, ownerToken: active.ownerToken, expectedStatus: "running", status: "stopped" });
+    await eraseDeletedUserReplays(owner, pool);
+    expect(await store.loadRunEvents(active.id)).toHaveLength(0);
+    expect(await store.loadRunEvents(other.id)).toHaveLength(1);
   });
 });

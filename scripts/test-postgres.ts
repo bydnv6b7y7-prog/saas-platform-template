@@ -18,6 +18,7 @@ const SUITES = [
   { name: "feature-flags", file: "packages/api/src/feature-flags.integration.test.ts", variable: "FEATURE_FLAGS_TEST_DATABASE_URL", database: "northwind_feature_flags_test" },
   { name: "app-store-admin", file: "packages/api/src/app-store-admin.integration.test.ts", variable: "IAP_ADMIN_TEST_DATABASE_URL", database: "northwind_iap_admin_test" },
   { name: "user-objects", file: "packages/api/src/user-objects.integration.test.ts", variable: "USER_OBJECTS_TEST_DATABASE_URL", database: "northwind_user_objects_test" },
+  { name: "notes-quota", file: "packages/product/src/routers/notes.integration.test.ts", variable: "NOTES_TEST_DATABASE_URL", database: "northwind_notes_test" },
   { name: "observation-ownership", file: "apps/server/src/mastra/observation-ownership.integration.test.ts", variable: "OBSERVATION_OWNERSHIP_TEST_DATABASE_URL", database: "northwind_observation_ownership_test" },
   { name: "attachment-retention", file: "apps/server/src/mastra/attachment-retention.integration.test.ts", variable: "ATTACHMENT_RETENTION_TEST_DATABASE_URL", database: "northwind_attachment_retention_test" },
   { name: "app-feedback", file: "apps/server/src/app-client/app-client.integration.test.ts", variable: "APP_FEEDBACK_TEST_DATABASE_URL", database: "northwind_app_feedback_test" },

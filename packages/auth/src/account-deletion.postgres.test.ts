@@ -411,6 +411,20 @@ if (url) {
       expect(attempts).toBe(2);
     });
 
+    test("assistant erasure failure keeps a review reference after the account is gone", async () => {
+      const target = await signUpVerified(`assistant-failed-${suffix}@example.test`);
+      registerAccountDeletionHooks({ async deleteConversationHistory() {
+        throw new Error("Assistant history storage is unavailable.");
+      } });
+      const facts = await deletion.deleteUserAccount(target.id);
+      expect(facts.conversationCleanup).toBe("failed");
+      expect((await pool.query('SELECT id FROM "user" WHERE id = $1', [target.id])).rowCount).toBe(0);
+      expect((await pool.query(
+        "SELECT state, resolved_at FROM cleanup_review WHERE service = 'assistant' AND reference = $1",
+        [target.id],
+      )).rows).toEqual([{ state: "failed", resolved_at: null }]);
+    });
+
     test("admin removal runs the same routine with admin guards intact", async () => {
       const operator = await signUpVerified(emails.operator);
       await database

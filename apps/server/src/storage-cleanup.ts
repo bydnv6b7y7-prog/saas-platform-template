@@ -2,6 +2,7 @@ import { purgeFeedbackScreenshots } from "@northwind/api/app-feedback";
 import { userObjects } from "@northwind/api/user-objects";
 
 import { captureRequestError, logWarn } from "./logging";
+import { releaseExpiredAssistantDrafts } from "./mastra/attachment-retention";
 
 type Purge = () => Promise<{ deleted: number; failed: number }>;
 
@@ -12,7 +13,12 @@ type Purge = () => Promise<{ deleted: number; failed: number }>;
  */
 export function startStorageCleanup(purges: Record<string, Purge> = {
   app_feedback_screenshot: purgeFeedbackScreenshots,
-  user_object: () => userObjects.purge(),
+  user_object: async () => {
+    await releaseExpiredAssistantDrafts().catch((error) =>
+      captureRequestError(error, { operation: "assistant_draft_purge" }),
+    );
+    return userObjects.purge();
+  },
 }) {
   const run = () => {
     for (const [name, purge] of Object.entries(purges)) {

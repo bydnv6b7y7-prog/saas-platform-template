@@ -52,7 +52,9 @@ WHERE NOT EXISTS (
   ) AS needed(relation_name, field_name)
   WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns c WHERE c.table_schema = 'public'
     AND c.table_name = needed.relation_name AND c.column_name = needed.field_name)
-) AND NOT EXISTS (
+) AND EXISTS (SELECT FROM information_schema.columns
+              WHERE table_schema = 'mastra' AND table_name = 'ag_ui_runs' AND column_name = 'owner_scope')
+  AND NOT EXISTS (
   SELECT 1 FROM (VALUES
     ('public.user'), ('public.session'), ('public.account'),
     ('public.subscription'), ('public.stored_object'),

@@ -39,11 +39,14 @@ describe.skipIf(!url)("restore readiness for this release's actual migrations", 
     }
   });
 
-  test("incomplete audit schema cannot become ready", async () => {
+  test.each([
+    "public.runtime_settings_audit DROP COLUMN reason",
+    "mastra.ag_ui_runs DROP COLUMN owner_scope",
+  ])("an incomplete schema cannot become ready after ALTER TABLE %s", async (change) => {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query("ALTER TABLE public.runtime_settings_audit DROP COLUMN reason");
+      await client.query(`ALTER TABLE ${change}`);
       expect((await client.query(probe)).rows).toEqual([]);
     } finally {
       await client.query("ROLLBACK");

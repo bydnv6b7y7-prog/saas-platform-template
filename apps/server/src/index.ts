@@ -190,7 +190,8 @@ app.get("/readyz", async (c) => {
          to_regclass('mastra.mastra_threads') IS NOT NULL
          AND to_regclass('mastra.mastra_messages') IS NOT NULL
          AND to_regclass('mastra.mastra_observational_memory') IS NOT NULL
-         AND to_regclass('mastra.ag_ui_runs') IS NOT NULL
+         AND EXISTS (SELECT FROM information_schema.columns
+                     WHERE table_schema = 'mastra' AND table_name = 'ag_ui_runs' AND column_name = 'owner_scope')
          AND to_regclass('mastra.ag_ui_events') IS NOT NULL
          AND to_regclass('mastra.attachment_run_refs') IS NOT NULL
          AND to_regclass('public.stored_object') IS NOT NULL AS mastra_ready`,
