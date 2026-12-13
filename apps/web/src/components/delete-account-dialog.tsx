@@ -1,3 +1,4 @@
+import type { DeletionReceipt } from "@northwind/auth/admin-user-contract";
 import { Button } from "@northwind/ui/components/button";
 import {
   Dialog,
@@ -21,7 +22,7 @@ export function DeleteAccountDialog({
   restoreFocus,
 }: {
   email: string;
-  onSuccess: () => void;
+  onSuccess: (result: DeletionReceipt) => void;
   onClose: () => void;
   restoreFocus: () => HTMLElement | null;
 }) {
@@ -32,8 +33,8 @@ export function DeleteAccountDialog({
     retry: false,
     gcTime: 0,
     mutationFn: () => deleteAccount(confirmation.trim().toLowerCase()),
-    onSuccess: () => {
-      onSuccess();
+    onSuccess: (result) => {
+      onSuccess(result);
       setOpen(false);
     },
     onSettled: () => {
@@ -68,8 +69,9 @@ export function DeleteAccountDialog({
         <DialogDescription className="mt-2 text-sm leading-6 text-muted-foreground">
           Permanently delete{" "}
           <span className="break-all font-medium text-foreground">{email}</span>{" "}
-          along with your profile, credentials, sessions, and assistant
-          conversation history. This cannot be undone.
+          along with your credentials and sessions. This cannot be undone.
+          We request cancellation of card subscriptions at period end. Check the result
+          for any unconfirmed renewals. Cancel Apple subscriptions separately in the App Store.
         </DialogDescription>
 
         <form

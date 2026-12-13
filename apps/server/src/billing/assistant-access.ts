@@ -101,10 +101,7 @@ export async function getAssistantAccess(
   if (adminAccess.allows(principal)) return assistantAccessForAdmin(config);
 
   const status = await readStatus(principal.id);
-  return assistantAccessForPlan(
-    status.subscription?.grantsAccess === true ? "pro" : "free",
-    config,
-  );
+  return createAssistantAccess(status.accessSource === "free" ? "free" : "pro", status.accessSource, config);
 }
 
 export async function reserveAssistantRun(
@@ -172,7 +169,7 @@ export async function getAssistantUsage(
   userId: string,
   access: AssistantAccess,
   read: typeof readUsage = readUsage,
-): Promise<Omit<AssistantUsageStatus, "configured">> {
+): Promise<Omit<AssistantUsageStatus, "configured" | "attachmentMimeTypes">> {
   const subjectHash = privacyHash(userId, env.BETTER_AUTH_SECRET);
   const daily = await read({
     subjectHash,

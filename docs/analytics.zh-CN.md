@@ -13,7 +13,9 @@ PostHog 是浏览器行为、获客归因、注册和订阅转化的分析目的
 | 匿名获客 | `posthog-js` 浏览器身份 | 只有在分析处于启用状态且尚未认证时，UTM/referrer 属性才会持久化在 PostHog 浏览器存储中。禁用期间收集的活动既不会发送，之后也不会补发。 |
 | 大致地理位置 | 浏览器请求可能由 PostHog 补充地理信息；服务端事件设置 `disableGeoip: true`；由 PostHog 项目负责丢弃原始 IP | 派生出的浏览器地理信息可保留用于分析，但原始客户端地址必须在摄取时丢弃。开启丢弃只对此后生效，不会删除历史 IP 数据。 |
 | 账号身份 | Better Auth `user.id` | `identify(user.id)` 合并登录前的浏览器活动；登出时调用 `reset()`。邮箱绝不作为 distinct ID。 |
-| 注册 | Better Auth 用户创建数据库 hook | `user_signed_up` 在邮箱注册和社交注册时由服务端发出一次。 |
+| 注册 | Better Auth 用户创建数据库 hook | `user_signed_up` | 认证服务端 | `auth_method`、`signup_platform`、`observable_at_signup`、`event_source` |
+| `note_created` | Web 保存成功 | `definition_version`、`source`、`has_attachment`。助手确认保存和页面保存使用同一契约 |
+| `payment_succeeded` | 确认付款的服务端 | `channel`、`product`、`event_source`、`purchase_type`。只发送可归属的已核实正额付款，使用发生时间与去重标识 |
 | 结账意图 | 浏览器中的定价操作 | `billing_checkout_started` 表示已认证的客户端请求了 Hosted Checkout；它不是收入。 |
 | 订阅激活 | 经 Better Auth 处理的、已验证的 Stripe webhook | `subscription_started` 只在 Stripe 确认订阅后发出。Stripe 事件时间和确定性的 UUID 使 webhook 重试具有幂等性。 |
 | 取消 / 结束 | 经 Better Auth 处理的、已验证的 Stripe webhook | 计划中的取消与订阅实际结束保持为两个独立事件。 |
@@ -35,9 +37,9 @@ PostHog 是浏览器行为、获客归因、注册和订阅转化的分析目的
 | `subscription_cancel_scheduled` | Stripe webhook | 套餐、周期、状态 |
 | `subscription_ended` | Stripe webhook | 套餐、周期、状态 |
 
-当分析在生效的策略与用户偏好下处于启用状态时，浏览器会在路径变化时显式采集 `$pageview` 和活动（campaign）属性。页面离开事件和通用自动采集事件均被禁用，以共享的、带类型的事件契约取而代之。SDK 自动发出的 `$opt_in` 事件被抑制，因为技术上处于启用的采集状态并不一定意味着访客已明确同意。会话回放、异常采集、问卷、热力图、死点击采集、任意元素属性和页面文本均被禁用。每个事件发送之前，都会移除所有 URL 查询字符串、hash 和内嵌凭据，并对分享 token 路径进行脱敏。这也包括 PostHog 嵌套的 `$initial_person_info` URL 和 referrer 字段，而不仅仅是顶层的 URL 属性。浏览器事件有意允许 PostHog 在项目丢弃原始连接地址之前，根据该地址派生大致的地理属性。活动归因仍然有效，因为 SDK 会在事件清理器运行之前，将 UTM 值提取到专门的活动属性中。
+浏览器仅在允许采集时发送经过白名单过滤的页面与行为。后台、员工、代登会话、退出和撤回同意会暂停产品采集或重置身份。禁用自动点击、录屏、任意文本和错误捕获。保留受限的来源字段和清理后的路径，禁止发送查询字符串、邮箱、正文、原始错误和订单号。
 
-浏览器端的选择控制的是可选的设备分析。服务端的注册事件和 Stripe 订阅生命周期事件独立地由权威的账号与计费系统生成，不使用任何浏览器存储。请在隐私政策中明确这一区别；不要把浏览器开关描述为账号范围的删除或抑制控制。
+服务端业务事件按独立策略处理。仅在生产环境启用采集并检查账号和员工身份，删除账号时暂停。浏览器偏好只控制设备端分析。注册时可观测标识仅用于划定激活样本，不能用于授权。隐私声明需分别说明两类处理。
 
 ## 地区策略
 
@@ -65,21 +67,12 @@ POSTHOG_HOST=https://us.i.posthog.com
 
 浏览器事件使用第一方 Cloudflare Worker 作为 `api_host`；SDK 保留 `ui_host=https://us.posthog.com`，以便链接、工具栏和回放工具仍与 US Cloud 项目关联。Worker 必须将可信的 Cloudflare 客户端地址作为 `X-Forwarded-For` 转发，使 PostHog 派生出的是用户的地理位置而非代理的地理位置；同时要剥离入站 cookie，并保留文档所述的 `/static/*`、`/array/*` 和 API 路由行为。服务端事件绕过 Worker，直接发往 US 摄取主机。两个运行时共享项目 token 和身份契约，但有意不共享摄取主机。
 
-`list_price_minor` 是以该币种最小单位计的目录价格上下文；它不是已确认的收入。实际收入必须来自成功的支付来源，例如已支付的 Stripe 发票或 PostHog Stripe 数据源。
+新模板默认允许关闭 PostHog。若部署策略 `REQUIRED_INTEGRATIONS` 包含 `posthog`，必须配置两端 token 和正确的主机。服务端配置改变后重新 provision，浏览器配置改变后重建 Web 镜像。采集故障不应中断注册、支付或使用产品。正式采集前确认处理协议、项目区域、数据保留期和原始 IP 丢弃设置。
 
-在本地开发和测试中，token 可以不设置。正式的生产发布在任一运行时的 token 或其预期主机缺失或无效时，必须在构建、配置下发或就绪校验阶段失败关闭；生产环境绝不能在分析被禁用的情况下悄悄上线。在配置正确的发布运行之后，SDK 加载错误、被拦截的浏览器请求、代理故障和 PostHog 宕机都不应阻塞，也绝不能中断产品流程。两个运行时使用同一个 `POSTHOG_PROJECT_TOKEN` 仓库 secret，`VITE_POSTHOG_HOST` 作为浏览器代理的仓库变量，`POSTHOG_HOST` 作为服务端直连摄取的仓库变量。在初始设置后以及每次轮换服务端 token 或主机后，都要运行 Dokploy provisioner；浏览器 token 或代理的变更需要重新构建 Web 镜像。生产冒烟检查通过就绪元数据验证 API 主机，通过 Web CSP 验证浏览器代理，而不会向 PostHog 发送合成事件。
+## Admin 增长视图
 
-在承接生产流量之前，产品/法务必须确认 PostHog 数据处理协议、所选的项目区域/摄取主机，以及任何所需的跨境传输保障措施。在 PostHog 项目设置中，开启 **Discard client IP data**，为浏览器事件保持 GeoIP 补充开启，并设置经批准的保留期限。浏览器代码有意允许 GeoIP 补充，以便 PostHog 在丢弃原始客户端地址之前派生出大致的国家、地区、城市和时区属性。服务端生成的事件保留 `disableGeoip: true`，因为其网络地址属于应用基础设施，而不是用户。数据主体删除请求必须包含以内部 Better Auth 用户 ID 为键的 PostHog person 及其关联事件。当 `POSTHOG_PERSONAL_API_KEY` 和 `POSTHOG_PROJECT_ID` 都已配置时，账号删除现在会自动安排这一步（尽力而为）；缺少它们时，person 删除步骤会被跳过并记录日志——请设置这两个变量以完整覆盖删除。
+使用 [Admin 接入说明](./admin-implementation.zh-CN.md) 配置 UTC 固定端点 `admin_growth_v1` 和只读凭据。Web 访客、注册后 24 小时激活、活跃、留存和按来源分组均限于可观测样本。样本和本地全量账号分开展示。更换核心动作时同步版本、查询和样例验证。删除人员与事件使用独立凭据和[删号核验](./account-deletion.zh-CN.md)。
 
-## 初始 PostHog 视图
-
-在第一批生产事件到达后，配置：
-
-1. `user_signed_up` 和 `subscription_started` 的转化目标。
-2. 一个漏斗：定价页 `$pageview` → `billing_checkout_started` → `subscription_started`。
-3. 按初始 UTM 来源、初始引荐域名、最新 UTM 来源、套餐和计费周期拆分的注册与订阅数据。
-4. 一个基于已识别用户回访排行榜或打开 Northwind AI 的留存视图。
-
-已连接的 PostHog 项目目前以 UTC 报告。在业务报告时区被明确更改之前，仪表盘的分桶保持使用 UTC。
+`list_price_minor` 表示目录价格，结账与订阅激活表示行为，`payment_succeeded` 只供漏斗关联。实际销售、退款和净额来自 Stripe 渠道核对和 Apple Subscriber Report，报表作业不补发行为事件。
 
 官方参考：[JavaScript Web SDK](https://posthog.com/docs/libraries/js)、[Cloudflare reverse proxy](https://posthog.com/docs/advanced/proxy/cloudflare)、[在项目级别丢弃 IP 地址](https://posthog.com/docs/privacy/data-storage#discarding-ip-addresses-at-project-level)、[识别用户](https://posthog.com/docs/getting-started/identify-users)、[UTM 细分](https://posthog.com/docs/data/utm-segmentation)、[Node.js SDK](https://posthog.com/docs/libraries/node) 和[事件去重](https://posthog.com/docs/data/events#event-deduplication)。

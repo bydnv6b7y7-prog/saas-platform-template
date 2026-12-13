@@ -21,6 +21,9 @@ export const noteAttachments = {
   },
 } satisfies UserStoragePurpose;
 
+export const NOTE_CREATION_GATE = "notes.create";
+export const NOTE_ACTION = { event: "note_created", version: 1 } as const;
+
 export const NOTE_LIMITS = { title: 120, body: 5_000, perUser: 200 } as const;
 
 export const newNoteSchema = z.strictObject({

@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import {
   PrepaidError,
   type PrepaidOrder,
+  type PrepaidPayment,
   type PrepaidRefund,
   type PrepaidRun,
   type PrepaidStore,
@@ -151,6 +152,15 @@ export function createPrepaidStore(pool: Pool, live: boolean, clock?: () => Date
       ])
     ).rows;
   }
+  function walletTotals(lots: Lot[], grants: Awaited<ReturnType<typeof grantBalances>>) {
+    const monthlyAvailable = grants.reduce((sum, g) => sum + BigInt(g.availableAtomic), 0n);
+    const monthlyBalance = grants.reduce((sum, g) => sum + BigInt(g.availableAtomic) + BigInt(g.held), 0n);
+    const balance = lots.reduce((sum, lot) => sum + BigInt(lot.balance), monthlyBalance);
+    const usable =
+      monthlyAvailable + (lots.some((l) => l.disputed) ? 0n : lots.reduce((x, l) => x + available(l), 0n));
+    return { monthlyAvailable, usable, balance };
+  }
+
   async function runById(c: Connection, userId: string, id: string) {
     const run = (
       await c.query<PrepaidRun>(`SELECT ${runCols} FROM prepaid_run WHERE live=$1 AND user_id=$2 AND id=$3`, [
@@ -217,6 +227,31 @@ export function createPrepaidStore(pool: Pool, live: boolean, clock?: () => Date
     if (!o) throw new PrepaidError("not_found");
     return o.user_id;
   }
+  async function recordPayment(i: PrepaidPayment, grant: boolean) {
+    const userId = await requireOwner(i.id);
+    await transact(userId, async (c) => {
+      const lot = (await lotById(c, i.id))!;
+      if (
+        lot.currency !== i.currency ||
+        lot.amountCents !== i.amountCents ||
+        (lot.customerId && lot.customerId !== i.customerId) ||
+        (lot.sessionId && lot.sessionId !== i.sessionId) ||
+        (lot.paymentIntentId && lot.paymentIntentId !== i.paymentIntentId)
+      )
+        throw new PrepaidError("conflict");
+      if (lot.paid) return;
+      await c.query(
+        `UPDATE prepaid_order SET session_id=$2,intent_id=$3,
+          confirmed_at=coalesce(confirmed_at,clock_timestamp()),
+          paid_at=case when $4::boolean then clock_timestamp() else paid_at end,
+          next_check_at=least(next_check_at,now()+interval '5 minutes') WHERE id=$1`,
+        [i.id, i.sessionId, i.paymentIntentId, grant],
+      );
+      if (!grant) return;
+      await addEntry(c, i.id, "grant", i.sessionId, BigInt(lot.pointsAtomic));
+      await reconcileLot(c, i.id);
+    });
+  }
   return {
     async grantSubscriptionPeriods(input) {
       return transact(input.userId, async (c) => {
@@ -260,7 +295,7 @@ export function createPrepaidStore(pool: Pool, live: boolean, clock?: () => Date
         UPDATE prepaid_order o SET next_check_at=clock_timestamp() + CASE
           WHEN EXISTS (SELECT 1 FROM prepaid_refund f WHERE f.order_id=o.id AND f.state='pending')
             OR EXISTS (SELECT 1 FROM prepaid_adjustment a WHERE a.order_id=o.id AND a.state='pending')
-            OR (o.paid_at IS NULL AND o.created_at>now()-interval '48 hours')
+            OR (o.paid_at IS NULL AND (o.confirmed_at IS NOT NULL OR o.created_at>now()-interval '48 hours'))
           THEN interval '5 minutes' ELSE interval '1 day' END FROM due WHERE due.id=o.id RETURNING o.id`,
         [live, limit],
       );
@@ -320,7 +355,7 @@ export function createPrepaidStore(pool: Pool, live: boolean, clock?: () => Date
     },
     async markCheckoutExpired(id) {
       await pool.query(
-        "UPDATE prepaid_order SET next_check_at='infinity' WHERE live=$1 AND id=$2 AND paid_at IS NULL",
+        "UPDATE prepaid_order SET next_check_at='infinity' WHERE live=$1 AND id=$2 AND paid_at IS NULL AND confirmed_at IS NULL",
         [live, id],
       );
     },
@@ -332,25 +367,18 @@ export function createPrepaidStore(pool: Pool, live: boolean, clock?: () => Date
         await c.query("UPDATE prepaid_order SET session_id=$2 WHERE id=$1", [id, sessionId]);
       });
     },
-    async fulfill(i) {
-      const userId = await requireOwner(i.id);
-      await transact(userId, async (c) => {
-        const lot = (await lotById(c, i.id))!;
-        if (
-          lot.currency !== i.currency ||
-          lot.amountCents !== i.amountCents ||
-          (lot.customerId && lot.customerId !== i.customerId) ||
-          (lot.sessionId && lot.sessionId !== i.sessionId) ||
-          (lot.paymentIntentId && lot.paymentIntentId !== i.paymentIntentId)
-        )
-          throw new PrepaidError("conflict");
-        if (lot.paid) return;
-        await c.query(
-          "UPDATE prepaid_order SET session_id=$2,intent_id=$3,paid_at=clock_timestamp(),next_check_at=now()+interval '5 minutes' WHERE id=$1",
-          [i.id, i.sessionId, i.paymentIntentId],
-        );
-        await addEntry(c, i.id, "grant", i.sessionId, BigInt(lot.pointsAtomic));
-        await reconcileLot(c, i.id);
+    confirmPayment: (receipt) => recordPayment(receipt, false),
+    fulfill: (receipt) => recordPayment(receipt, true),
+    async balances(userId) {
+      // Read-only admin projection. Never expire reservations, return run text or load refunds.
+      return transact(userId, async (c) => {
+        const lots = await userLots(c, userId);
+        const grants = await grantBalances(c, live, userId, clock?.(), true);
+        const { balance, usable, monthlyAvailable } = walletTotals(lots, grants);
+        return {
+          subscriptionAtomic: String(monthlyAvailable), purchasedAtomic: String(usable - monthlyAvailable),
+          heldAtomic: String(balance - usable), expiresAt: grants.find((grant) => grant.active)?.end ?? null,
+        };
       });
     },
     async summary(userId) {
@@ -358,11 +386,7 @@ export function createPrepaidStore(pool: Pool, live: boolean, clock?: () => Date
         await expire(c, userId);
         const lots = await userLots(c, userId);
         const grants = await grantBalances(c, live, userId, clock?.(), true);
-        const monthlyAvailable = grants.reduce((sum, g) => sum + BigInt(g.availableAtomic), 0n);
-        const monthlyBalance = grants.reduce((sum, g) => sum + BigInt(g.availableAtomic) + BigInt(g.held), 0n);
-        const balance = lots.reduce((sum, lot) => sum + BigInt(lot.balance), monthlyBalance);
-        const usable =
-          monthlyAvailable + (lots.some((l) => l.disputed) ? 0n : lots.reduce((x, l) => x + available(l), 0n));
+        const { balance, usable, monthlyAvailable } = walletTotals(lots, grants);
         const runs = (
           await c.query<PrepaidRun>(
             `SELECT ${runCols} FROM prepaid_run WHERE live=$1 AND user_id=$2 ORDER BY created_at DESC,id DESC LIMIT 20`,

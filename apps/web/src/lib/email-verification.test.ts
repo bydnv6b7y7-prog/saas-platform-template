@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { getEmailVerificationCallbackURL, getEmailVerificationErrorMessage, getEmailOTPErrorMessage, safeRedirectTarget } from "./email-verification";
+import {
+  authReturnTo,
+  getEmailVerificationCallbackURL,
+  getEmailVerificationErrorMessage,
+  getEmailOTPErrorMessage,
+  safeRedirectTarget,
+} from "./email-verification";
 
 describe("verification return scope", () => {
   test("OTP failures describe expiry, attempts, and throttling without exposing server details", () => {
@@ -15,6 +21,29 @@ describe("verification return scope", () => {
     expect(url.searchParams.get("verification")).toBe("1");
     expect(url.searchParams.get("redirect")).toBe(target);
     expect(url.searchParams.has("email")).toBe(false);
+  });
+  test("preserves query parameters from relative and absolute TanStack Router locations", () => {
+    expect(
+      authReturnTo({
+        pathname: "/notes",
+        search: { filter: "pinned", page: 2 },
+        href: "/notes?filter=pinned&page=2#top",
+      }),
+    ).toBe("/notes?filter=pinned&page=2");
+    expect(
+      authReturnTo({
+        pathname: "/notes",
+        search: { filter: "pinned" },
+        href: "https://northwind.dev/notes?filter=pinned",
+      }),
+    ).toBe("/notes?filter=pinned");
+    expect(
+      authReturnTo({
+        pathname: "/notes",
+        search: "?tab=recent",
+        href: "/notes?tab=recent",
+      }),
+    ).toBe("/notes?tab=recent");
   });
   test("rejects external, malformed and truncated destinations", () => {
     for (const target of ["https://attacker.example", "//attacker.example", "/\\attacker.example", "/path\nnext", "/" + "x".repeat(301), 123]) {

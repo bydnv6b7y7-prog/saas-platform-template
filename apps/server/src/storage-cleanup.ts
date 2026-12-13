@@ -2,6 +2,7 @@ import { purgeFeedbackScreenshots } from "@northwind/api/app-feedback";
 import { userObjects } from "@northwind/api/user-objects";
 
 import { captureRequestError, logWarn } from "./logging";
+import { releaseExpiredAssistantDrafts } from "./mastra/attachment-retention";
 
 type Purge = () => Promise<{ deleted: number; failed: number }>;
 
@@ -10,9 +11,15 @@ type Purge = () => Promise<{ deleted: number; failed: number }>;
  * own, so an account deletion is honoured within the hour even when nothing
  * else happens. Several instances may run it; deleting twice is harmless.
  */
-export function startStorageCleanup(purges: Record<string, Purge> = {
+export function startStorageCleanup(releaseProductDrafts: () => Promise<number>, purges: Record<string, Purge> = {
   app_feedback_screenshot: purgeFeedbackScreenshots,
-  user_object: () => userObjects.purge(),
+  user_object: async () => {
+    await Promise.all([
+      releaseExpiredAssistantDrafts().catch((error) => captureRequestError(error, { operation: "assistant_draft_purge" })),
+      releaseProductDrafts().catch((error) => captureRequestError(error, { operation: "product_draft_purge" })),
+    ]);
+    return userObjects.purge();
+  },
 }) {
   const run = () => {
     for (const [name, purge] of Object.entries(purges)) {

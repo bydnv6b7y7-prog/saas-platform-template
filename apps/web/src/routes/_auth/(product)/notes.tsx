@@ -64,7 +64,7 @@ function NotesPage() {
             <Button variant="link" className="h-auto p-0" onClick={() => notes.refetch()}>Try again</Button>
           </div>
         ) : notes.data.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No notes yet. Write one above, or ask the assistant to draft one.</p>
+          <p className="text-sm text-muted-foreground">No notes yet.</p>
         ) : (
           <ul className="space-y-3">
             {notes.data.map((note) => <NoteItem key={note.id} note={note} />)}
@@ -80,6 +80,7 @@ function NewNoteForm({ attachmentsAvailable }: { attachmentsAvailable: boolean }
   const client = useTRPCClient();
   const queryClient = useQueryClient();
   const fileInput = useRef<HTMLInputElement>(null);
+  const access = useQuery(trpc.notes.canCreate.queryOptions(undefined, { staleTime: 0, retry: false }));
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -87,6 +88,7 @@ function NewNoteForm({ attachmentsAvailable }: { attachmentsAvailable: boolean }
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (stage !== "idle" || !access.data || access.isError) return;
     setError(null);
     const file = fileInput.current?.files?.[0] ?? null;
     let attachmentId: string | null = null;
@@ -98,6 +100,10 @@ function NewNoteForm({ attachmentsAvailable }: { attachmentsAvailable: boolean }
       setStage("saving");
       await client.notes.create.mutate({ title, body, attachmentId });
     } catch (failure) {
+      if ((failure as Error).message === "creation_disabled") {
+        void access.refetch();
+        return;
+      }
       setError(failure instanceof AttachmentUploadError
         ? uploadFailureMessage[failure.reason]
         : (failure as Error).message === "too_many_notes"
@@ -120,25 +126,30 @@ function NewNoteForm({ attachmentsAvailable }: { attachmentsAvailable: boolean }
   return (
     <Card>
       <CardContent>
-        <form onSubmit={submit} className="space-y-4" aria-describedby={error ? "note-error" : undefined}>
-          <div className="space-y-2">
-            <Label htmlFor="note-title">Title</Label>
-            <Input id="note-title" value={title} onChange={(event) => setTitle(event.target.value)} required maxLength={NOTE_LIMITS.title} />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="note-body">Note</Label>
-            <Textarea id="note-body" value={body} onChange={(event) => setBody(event.target.value)} maxLength={NOTE_LIMITS.body} rows={4} />
-          </div>
-          {attachmentsAvailable && (
+        {access.isError ? (
+          <p role="alert" className="mb-3 text-sm">Could not check access. <Button variant="link" onClick={() => access.refetch()}>Try again</Button></p>
+        ) : access.data === false && <p role="status" className="mb-3 text-sm">Creating notes is currently disabled.</p>}
+        <form onSubmit={submit} aria-describedby={error ? "note-error" : undefined}>
+          <fieldset className="space-y-4" disabled={!access.data || access.isError || stage !== "idle"}>
             <div className="space-y-2">
-              <Label htmlFor="note-file">Attachment (PNG, JPEG or PDF, up to {noteAttachments.maxBytes / 1024 / 1024} MB)</Label>
-              <Input id="note-file" type="file" accept={ACCEPT} ref={fileInput} />
+              <Label htmlFor="note-title">Title</Label>
+              <Input id="note-title" value={title} onChange={(event) => setTitle(event.target.value)} required maxLength={NOTE_LIMITS.title} />
             </div>
-          )}
-          {error && <p id="note-error" role="alert" className="text-sm text-destructive">{error}</p>}
-          <Button type="submit" disabled={stage !== "idle"}>
-            {stage === "uploading" ? "Uploading…" : stage === "saving" ? "Saving…" : "Save note"}
-          </Button>
+            <div className="space-y-2">
+              <Label htmlFor="note-body">Note</Label>
+              <Textarea id="note-body" value={body} onChange={(event) => setBody(event.target.value)} maxLength={NOTE_LIMITS.body} rows={4} />
+            </div>
+            {attachmentsAvailable && (
+              <div className="space-y-2">
+                <Label htmlFor="note-file">Attachment (PNG, JPEG or PDF, up to {noteAttachments.maxBytes / 1024 / 1024} MB)</Label>
+                <Input id="note-file" type="file" accept={ACCEPT} ref={fileInput} />
+              </div>
+            )}
+            {error && <p id="note-error" role="alert" className="text-sm text-destructive">{error}</p>}
+            <Button type="submit">
+              {stage === "uploading" ? "Uploading…" : stage === "saving" ? "Saving…" : "Save note"}
+            </Button>
+          </fieldset>
         </form>
       </CardContent>
     </Card>

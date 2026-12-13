@@ -31,6 +31,10 @@ export const platformServerSchema = {
   APPLE_KEY_ID: optionalNonEmptyString,
   /** Base64-encoded contents of the Sign in with Apple .p8 private key. */
   APPLE_PRIVATE_KEY_BASE64: optionalNonEmptyString,
+  STRIPE_REPORT_ACCOUNT_ID: z.string().regex(/^acct_[a-zA-Z0-9]+$/).optional(),
+  APPLE_REPORT_VENDOR: z.string().regex(/^\d{1,20}$/).optional(),
+  /** App Store Connect numeric subscription Apple ID to local StoreKit product ID. */
+  APPLE_REPORT_PRODUCTS: optionalNonEmptyString,
   STRIPE_SECRET_KEY: optionalNonEmptyString,
   STRIPE_WEBHOOK_SECRET: optionalNonEmptyString,
   PREPAID_STRIPE_WEBHOOK_SECRET: z.string().startsWith("whsec_").optional(),
@@ -51,6 +55,8 @@ export const platformServerSchema = {
   /** Better Auth Admin Plugin bootstrap user IDs. Never authorize by mutable email. */
   ADMIN_USER_IDS: z.string().default(""),
   METRICS_TOKEN: z.string().min(24).optional(),
+  POSTHOG_ENDPOINT_API_KEY: posthogPersonalApiKeySchema.optional(),
+  POSTHOG_ENDPOINT_PROJECT_ID: posthogProjectIdSchema.optional(),
   POSTHOG_PROJECT_TOKEN: posthogProjectTokenSchema.optional(),
   POSTHOG_HOST: z.url().default(POSTHOG_INGESTION_HOST),
   /** Personal API key + project ID enable person deletion on account deletion. Set together. */

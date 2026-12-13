@@ -72,16 +72,16 @@ createdb --host="$RESTORE_VERIFY_HOST" --port="$RESTORE_VERIFY_PORT" --username=
 created=1
 pg_restore --exit-on-error --no-owner --no-acl --host="$RESTORE_VERIFY_HOST" --port="$RESTORE_VERIFY_PORT" --username="$RESTORE_VERIFY_USER" --dbname="$verify_db" "$plain_file"
 
-readiness="$(psql --host="$RESTORE_VERIFY_HOST" --port="$RESTORE_VERIFY_PORT" --username="$RESTORE_VERIFY_USER" --dbname="$verify_db" --tuples-only --no-align --command="SELECT (to_regclass('public.app_store_entries') IS NOT NULL AND to_regclass('public.market_changes') IS NOT NULL AND to_regclass('public.finding_analysis_versions') IS NOT NULL)::text")"
-if [[ "$readiness" != "true" ]]; then
+probe_sql="$(dirname -- "${BASH_SOURCE[0]}")/verify-restored-schema.sql"
+user_count="$(psql --host="$RESTORE_VERIFY_HOST" --port="$RESTORE_VERIFY_PORT" --username="$RESTORE_VERIFY_USER" --dbname="$verify_db" --tuples-only --no-align --set=ON_ERROR_STOP=1 --file="$probe_sql")"
+if [[ ! "$user_count" =~ ^[0-9]+$ ]]; then
   echo "Restored schema failed readiness validation" >&2
   exit 1
 fi
 
-entry_count="$(psql --host="$RESTORE_VERIFY_HOST" --port="$RESTORE_VERIFY_PORT" --username="$RESTORE_VERIFY_USER" --dbname="$verify_db" --tuples-only --no-align --command="SELECT count(*) FROM app_store_entries")"
 verified_at="$(date -u +%FT%TZ)"
 report="$work_dir/restore-verification.json"
-jq -n --arg verifiedAt "$verified_at" --arg backupKey "$latest_key" --arg entries "$entry_count" '{verifiedAt:$verifiedAt,backupKey:$backupKey,appStoreEntries:($entries|tonumber),status:"passed"}' > "$report"
+jq -n --arg verifiedAt "$verified_at" --arg backupKey "$latest_key" --arg users "$user_count" '{verifiedAt:$verifiedAt,backupKey:$backupKey,users:($users|tonumber),status:"passed"}' > "$report"
 aws "${aws_args[@]}" s3 cp "$report" "s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/restore-verifications/$(date -u +%Y-%m).json" --only-show-errors
 
-printf '{"event":"postgres_restore_verification_passed","backupKey":"%s","entries":%s}\n' "$latest_key" "$entry_count"
+printf '{"event":"postgres_restore_verification_passed","backupKey":"%s","users":%s}\n' "$latest_key" "$user_count"

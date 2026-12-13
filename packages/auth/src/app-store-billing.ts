@@ -4,6 +4,7 @@ import { createAppStoreDrizzleStore } from "@northwind/better-auth-app-store/dri
 import { db } from "@northwind/db";
 import { iapTables } from "@northwind/db/schema/iap";
 import { env } from "@northwind/env/server";
+import { observeApplePayment } from "./reporting/apple";
 import { resolveAppStoreConfiguration } from "./app-store-configuration";
 
 const config = resolveAppStoreConfiguration(env);
@@ -12,6 +13,7 @@ const store = config ? createAppStoreDrizzleStore({ db, tables: iapTables, bundl
 const plugin = config && store ? appStore({
   ...config, store,
   apple: { ...config.apple, rootCertificates: [readFileSync(new URL(import.meta.resolve("@northwind/better-auth-app-store/certificates/AppleRootCA-G3.cer")))] },
+  onVerifiedTransaction: async (transaction, origin) => { await observeApplePayment(db, transaction, origin); },
   onEvent: event => eventHandler?.(event),
 }) : null;
 

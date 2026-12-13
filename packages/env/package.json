@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./admin-deployment": "./src/admin-deployment.ts",
+    "./admin-reporting": "./src/admin-reporting.ts",
     "./analytics-privacy": "./src/analytics-privacy.ts",
     "./app-client-config": "./src/app-client-config.ts",
     "./app-store": "./src/app-store.ts",
@@ -11,6 +13,7 @@
     "./apple-application": "./src/apple-application.ts",
     "./copilot": "./src/copilot.ts",
     "./email": "./src/email.ts",
+    "./feature-flags": "./src/feature-flags.ts",
     "./operational-settings": "./src/operational-settings.ts",
     "./object-storage": "./src/object-storage.ts",
     "./posthog": "./src/posthog.ts",

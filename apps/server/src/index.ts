@@ -7,11 +7,12 @@ import {
   shutdownAnalytics,
   stripeBilling,
 } from "@northwind/auth";
-import { checkDb, closeDb, rawQuery } from "@northwind/db";
+import { adminReadinessFields, checkDb, closeDb, rawQuery } from "@northwind/db";
 import { PREPAID_WALLET_TABLES } from "@northwind/db/prepaid";
 import { env } from "@northwind/env/server";
 import { trpcServer } from "@hono/trpc-server";
 import { Hono } from "hono";
+import { compress } from "hono/compress";
 import { cors } from "hono/cors";
 import { secureHeaders } from "hono/secure-headers";
 import { createHash } from "node:crypto";
@@ -42,6 +43,7 @@ import {
 } from "./logging";
 import { agUiAgentRunner } from "./mastra/agent-runner";
 import { registerAssistantAccountCleanup } from "./mastra/account-cleanup";
+import { assistantAttachmentApp } from "./mastra/attachment-routes";
 import { copilotRuntimeApp } from "./mastra/copilot-runtime";
 import { mastra } from "./mastra";
 import { getCopilotModelStatus } from "./mastra/model";
@@ -101,7 +103,7 @@ app.use(
   cors({
     origin: env.CORS_ORIGIN,
     allowMethods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allowHeaders: ["Content-Type", "Authorization", "X-Request-Id", "X-Prepaid-Account"],
+    allowHeaders: ["Content-Type", "Authorization", "X-Request-Id", "X-Prepaid-Account", "X-Analytics-Sample"],
     exposeHeaders: ["X-Request-Id", "X-Retry-After", "Retry-After"],
     credentials: true,
   }),
@@ -120,9 +122,12 @@ app.route("/", prepaidTextApp);
 app.route("/", appClientApp);
 
 app.route("/", assistantUsageApp);
+app.route("/", assistantAttachmentApp);
 app.route("/", assistantThreadApp);
 app.route("/", copilotRuntimeApp);
+app.route("/", serverProduct.createRestApp());
 
+app.use("/trpc/*", compress());
 app.use(
   "/trpc/*",
   trpcServer({
@@ -149,6 +154,14 @@ app.get("/readyz", async (c) => {
     mastra_ready: boolean;
   }>(
     `SELECT (SELECT COALESCE(bool_and(to_regclass(name) IS NOT NULL), true) FROM unnest($1::text[]) AS name)
+         AND to_regclass('public.feature_flags') IS NOT NULL
+         AND to_regclass('public.feature_flags_audit') IS NOT NULL
+         AND to_regclass('public.admin_audit_log') IS NOT NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM unnest($2::text[], $3::text[]) AS needed(relation_name, field_name)
+           WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns c WHERE c.table_schema = 'public'
+             AND c.table_name = needed.relation_name AND c.column_name = needed.field_name)
+         )
          AND to_regclass('public.runtime_settings') IS NOT NULL
          AND to_regclass('public.runtime_settings_audit') IS NOT NULL
          AND to_regclass('public.iap_admin_action') IS NOT NULL
@@ -175,10 +188,19 @@ app.get("/readyz", async (c) => {
              AND column_name = 'issuer' AND is_nullable = 'NO'
          ) AS auth_ready,
          to_regclass('mastra.mastra_threads') IS NOT NULL
-         AND to_regclass('mastra.ag_ui_runs') IS NOT NULL
-         AND to_regclass('mastra.ag_ui_events') IS NOT NULL AS mastra_ready`,
-    [[...serverProduct.readinessTables, ...(env.SUBSCRIPTION_MONTHLY_POINTS || env.PREPAID_TEXT_CATALOG
-      ? PREPAID_WALLET_TABLES.map((table) => "public." + table) : [])]],
+         AND to_regclass('mastra.mastra_messages') IS NOT NULL
+         AND to_regclass('mastra.mastra_observational_memory') IS NOT NULL
+         AND EXISTS (SELECT FROM information_schema.columns
+                     WHERE table_schema = 'mastra' AND table_name = 'ag_ui_runs' AND column_name = 'owner_scope')
+         AND to_regclass('mastra.ag_ui_events') IS NOT NULL
+         AND to_regclass('mastra.attachment_run_refs') IS NOT NULL
+         AND to_regclass('public.stored_object') IS NOT NULL AS mastra_ready`,
+    [
+      [...serverProduct.readinessTables, ...(env.SUBSCRIPTION_MONTHLY_POINTS || env.PREPAID_TEXT_CATALOG
+        ? PREPAID_WALLET_TABLES.map((table) => "public." + table) : [])],
+      adminReadinessFields.map(([table]) => table),
+      adminReadinessFields.map(([, field]) => field),
+    ],
   ).catch((error) => {
     captureRequestError(error, { operation: "readiness_schema" });
     return { rows: [{ ready: false, auth_ready: false, mastra_ready: false }] };
@@ -302,7 +324,7 @@ const mastraRetention = startMastraRetentionScheduler();
 const appStoreMaintenance = appStoreBilling.service ? startAppStoreMaintenance(appStoreBilling.service) : null;
 // Timers are unref'd: shutdown does not wait for them, and an interrupted
 // clean-up simply resumes from its ledger next time.
-const stopStorageCleanup = objectStorage ? startStorageCleanup() : null;
+const stopStorageCleanup = objectStorage ? startStorageCleanup(serverProduct.releaseExpiredDrafts) : null;
 
 logInfo("server_started", { port: server.port, sha: env.BUILD_SHA });
 

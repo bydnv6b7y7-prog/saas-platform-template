@@ -11,7 +11,7 @@ import {
   useState,
 } from "react";
 
-import { assistantUsageQueryKey } from "@/lib/assistant-usage";
+import { assistantInputLimit, assistantUsageQueryKey } from "@/lib/assistant-usage";
 
 import { AssistantBehavior } from "./behavior";
 import {
@@ -30,6 +30,7 @@ import {
   AssistantToolRenderers,
   assistantInputPlaceholder,
   assistantVerifyHint,
+  useAssistantAttachments,
   useAssistantPageContext,
 } from "@/product/assistant";
 import { AssistantWelcomeScreen } from "./welcome-screen";
@@ -60,8 +61,12 @@ export function AssistantRuntime({
   const pageContext = useAssistantPageContext();
   const queryClient = useQueryClient();
   const configuration = useRequiredChatConfiguration();
-  const { isRunning, phase, stop } = useAssistantLifecycle(clearError, userId);
+  const { activeTools, isRunning, phase, stop } = useAssistantLifecycle(clearError, userId);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const attachmentsConfig = useAssistantAttachments(
+    usage.attachmentMimeTypes ?? [],
+    usage.configured && !usage.monthlyAllowance && !assistantInputLimit(usage),
+  );
 
   // Resolve thread mutations above the sidebar view. Its nested provider becomes
   // prop-controlled after selecting history and intentionally rejects them.
@@ -95,6 +100,7 @@ export function AssistantRuntime({
       activeThreadId: configuration.threadId,
       pageContext,
       phase,
+      activeTools,
       isRunning,
       historyOpen,
       usage,
@@ -108,6 +114,7 @@ export function AssistantRuntime({
     [
       configuration.startNewThread,
       configuration.threadId,
+      activeTools,
       error,
       clearError,
       historyOpen,
@@ -135,8 +142,10 @@ export function AssistantRuntime({
         <SidebarResizeHandle />
         <CopilotChat
           agentId={AGENT_ID}
+          attachments={attachmentsConfig}
           chatView={AssistantSidebarView}
           isModalDefaultOpen={false}
+          throttleMs={50}
           onStop={stop}
           input={AssistantInput}
           messageView={AssistantMessageView}

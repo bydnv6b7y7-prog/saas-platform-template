@@ -19,6 +19,8 @@
 
 浏览器上传需要存储桶的 CORS 规则：`bun run storage:cors`（本地）或 `bun run storage:cors --deploy`。
 
+**开关与增长指标**　`packages/product/src/notes.ts` 定义写入开关 `NOTE_CREATION_GATE` 和核心事件 `NOTE_ACTION`。用 Admin → Features 配置 `notes.create`。只有真正写入成功才上报 `note_created`。移除示例时，一并替换这两个定义、注册入口以及 `packages/product/analytics/` 中的指标查询和测试。
+
 ## 移除示例
 
 1. 删除 `packages/product/src/notes.ts`、`packages/product/src/routers/notes.ts`、`packages/product/src/schema/notes.ts`、

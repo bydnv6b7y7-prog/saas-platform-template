@@ -1,7 +1,7 @@
 import { createAppleGateway, type AppleConfiguration } from "./apple";
 import { createAppStorePlugin } from "./plugin";
 import { createAppStoreService } from "./service";
-import type { AppStoreEnvironment, AppStoreEvent, AppStoreStore, ProductMapping } from "./types";
+import type { AppStoreServiceOptions, AppStoreEnvironment, AppStoreEvent, AppStoreStore, ProductMapping } from "./types";
 
 export type AppStoreOptions = {
   apple: AppleConfiguration;
@@ -10,6 +10,7 @@ export type AppStoreOptions = {
   store: AppStoreStore;
   reverifyIntervalMs?: number;
   reconcileIntervalMs?: number;
+  onVerifiedTransaction?: AppStoreServiceOptions["onVerifiedTransaction"];
   onEvent?: (event: AppStoreEvent) => void;
 };
 export function appStore(options: AppStoreOptions) {

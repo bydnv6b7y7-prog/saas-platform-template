@@ -113,6 +113,10 @@ export function createAppleGateway(options: Options): AppleGateway {
       originalTransactionId: transactionId(payload.originalTransactionId), transactionId: transactionId(payload.transactionId),
       productId: mapping.productId, subscriptionGroupId: mapping.subscriptionGroupId,
       appAccountToken: payload.appAccountToken === undefined ? null : normalizeToken(payload.appAccountToken),
+      purchaseAt: timestamp(payload.purchaseDate),
+      priceMilli: typeof payload.price === "number" && Number.isSafeInteger(payload.price) ? payload.price : null,
+      currency: payload.currency ?? null,
+      purchaseReason: payload.transactionReason === "PURCHASE" || payload.transactionReason === "RENEWAL" ? payload.transactionReason : null,
       expiresAt: timestamp(payload.expiresDate), revokedAt: timestamp(payload.revocationDate), isUpgraded: payload.isUpgraded === true,
     };
   }

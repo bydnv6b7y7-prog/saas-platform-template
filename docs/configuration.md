@@ -27,6 +27,7 @@ Every variable is validated by a zod contract (`packages/env/src/*`); a missing 
 | Stripe subscriptions | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PRO_MONTHLY`, `STRIPE_PRICE_PRO_YEARLY` | [Subscriptions](./subscriptions.md); locally, `bun run dev:stripe` forwards webhooks |
 | Object storage (R2) | `R2_ENDPOINT`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` (`R2_REGION`); for browser-direct uploads also run `bun run storage:cors` | [Object storage](./object-storage.md) |
 | PostHog | `POSTHOG_PROJECT_TOKEN` (server), `VITE_POSTHOG_PROJECT_TOKEN` (browser) | [Analytics](./analytics.md) |
+| Admin reports | `STRIPE_REPORT_ACCOUNT_ID`, `APPLE_REPORT_VENDOR` and `APPLE_REPORT_PRODUCTS`, separate PostHog read and deletion credentials. Only the download job needs Apple reporting keys. | [Setup guide](./admin-implementation.zh-CN.md) (Chinese) |
 | Google / GitHub / Apple sign-in | `GOOGLE_*`, `GITHUB_*`, `APPLE_*` | [Native and Web sign-in](./native-ios-auth.md) |
 | App Store in-app purchases | `APP_STORE_ISSUER_ID`, `APP_STORE_KEY_ID`, `APP_STORE_PRIVATE_KEY_BASE64`, `APP_STORE_ENVIRONMENTS` | [App Store in-app purchases](./app-store-subscriptions.md) |
 

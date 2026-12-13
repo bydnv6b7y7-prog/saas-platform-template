@@ -62,12 +62,12 @@ if (!url || process.env.OPS_TEST_CHILD !== "1") {
       if (!exists.rows[0].name) {
         const { applyMigrationsFor } = await import("@northwind/db/testing");
         // The legacy tables exist only in histories that predate 0020; it copies from them.
-        await applyMigrationsFor(connection.pool, ["operational_settings", "operational_settings_audit", "runtime_settings", "runtime_settings_audit"]);
+        await applyMigrationsFor(connection.pool, ["operational_settings", "operational_settings_audit", "runtime_settings", "runtime_settings_audit", "admin_audit_log"]);
       }
       await connection.pool.query('CREATE TABLE IF NOT EXISTS "user" (id text PRIMARY KEY)');
     });
     beforeEach(async () => {
-      await connection.pool.query('TRUNCATE runtime_settings, runtime_settings_audit, "user"');
+      await connection.pool.query('TRUNCATE runtime_settings, runtime_settings_audit, admin_audit_log, "user"');
     });
     afterAll(async () => { await connection.pool.end(); });
 
@@ -189,9 +189,19 @@ if (!url || process.env.OPS_TEST_CHILD !== "1") {
       });
       const current = await caller.operations.overview();
       expect(current.defaults).toEqual(OPERATIONAL_SETTINGS_DEFAULTS);
-      const next = await caller.operations.update({ expectedRevision: current.revision, values: changed(99) });
+      const next = await caller.operations.update({ expectedRevision: current.revision, values: changed(99), reason: "Raise Pro limit" });
       expect(next).toMatchObject({ revision: 1, source: "database", updatedBy: "operator" });
-      expect(await caller.operations.history()).toHaveLength(1);
+      const second = await caller.operations.update({ expectedRevision: 1, values: changed(120), reason: "Peak event" });
+      expect(second.revision).toBe(2);
+      const rolled = await caller.operations.rollback({ expectedRevision: 2, targetRevision: 1, reason: "Return to normal" });
+      expect(rolled).toMatchObject({ revision: 3, values: changed(99), updatedBy: "operator" });
+      const history = await caller.operations.history();
+      expect(history).toHaveLength(3);
+      expect(history[0]?.reason).toBe("Return to normal");
+      const unifiedAudit = await connection.pool.query(
+        "SELECT action, reason FROM admin_audit_log WHERE resource_type = 'runtime_settings' AND resource_id = 'operations' ORDER BY created_at ASC",
+      );
+      expect(unifiedAudit.rows.map((row) => row.action)).toEqual(["update", "update", "rollback"]);
     });
   });
 }

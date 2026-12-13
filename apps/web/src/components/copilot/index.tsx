@@ -14,7 +14,9 @@ import {
 } from "./context";
 import { AssistantRuntime } from "./runtime";
 import { assistantUsageQueryKey } from "@/lib/assistant-usage";
+import { prepaidWalletQueryKey } from "@/lib/billing";
 import { assistantFailureReassurance } from "@/product";
+import { assistantActivityRenderers, hasAssistantTerminalNotice } from "@/product/assistant";
 import { assistantName } from "@/lib/brand";
 
 export function AssistantCopilot({
@@ -31,10 +33,12 @@ export function AssistantCopilot({
   const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
   const handleError = useCallback((event: CopilotErrorEvent) => {
+    void Promise.all([
+      queryClient.invalidateQueries({ queryKey: assistantUsageQueryKey(userId) }),
+      queryClient.invalidateQueries({ queryKey: prepaidWalletQueryKey(userId) }),
+    ]);
+    if ("event" in event.context && hasAssistantTerminalNotice(event.context.event)) return;
     console.error("[assistant] CopilotKit error", event.type);
-    void queryClient.invalidateQueries({
-      queryKey: assistantUsageQueryKey(userId),
-    });
     setError(
       usage.monthlyAllowance
         ? `${assistantName} could not complete this request. You can check completed model calls in Billing.`
@@ -46,6 +50,7 @@ export function AssistantCopilot({
 
   return (
     <CopilotKit
+      renderActivityMessages={assistantActivityRenderers}
       runtimeUrl={COPILOT_RUNTIME_URL}
       credentials="include"
       headers={headers}

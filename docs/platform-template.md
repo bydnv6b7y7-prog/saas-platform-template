@@ -12,7 +12,8 @@
 | Accounts: email + password with OTP verification, Google / GitHub / Apple sign-in, native iOS sign-in, account deletion | `packages/auth`, `apps/web/src/routes/login.tsx`, `_auth/` |
 | Payments: Stripe Checkout / Portal subscriptions, App Store in-app subscriptions (`better-auth-app-store`) | `packages/auth`, `packages/billing`, `packages/better-auth-app-store` |
 | Object storage: Cloudflare R2 (S3 API), with type, size, link lifetime and Free/Pro quota registered per purpose; browser-direct uploads (`storage:cors`), a per-user upload ledger and hourly cleanup ([docs](./object-storage.md)) | `packages/api/src/object-storage.ts`, `user-objects.ts`, `routers/uploads.ts` |
-| Agent runtime skeleton: Mastra storage/memory/observability, durable AG-UI runs, thread API, CopilotKit sidebar, per-plan limits | `apps/server/src/mastra`, `apps/web/src/components/copilot` |
+| Agent runtime skeleton: Mastra storage/memory/observability, durable AG-UI runs, thread API, zero-base64 URL-backed chat attachments, CopilotKit sidebar, per-plan limits | `apps/server/src/mastra`, `apps/web/src/components/copilot` |
+| Mobile REST & OpenAPI 3.0.3: `@hono/zod-openapi` routes, reusable CSRF-protected upload factory, offline `openapi/openapi.yaml` export for `swift-openapi-generator` ([docs](./native-ios-api.md)) | `apps/server/src/openapi`, `openapi/` |
 | Admin: users and roles, runtime settings, App Store diagnostics, client config, feedback inbox | `packages/api`, `apps/web/src/routes/admin` |
 | Analytics: PostHog, region-aware consent, identity stitching, server-side conversion events | `packages/analytics`, `apps/web/src/lib/analytics*.ts` |
 | Operations: images, migrate-first startup, `/livez` `/readyz` `/internal/metrics`, encrypted backups | `apps/*/Dockerfile`, `docker-compose.yml`, `scripts/` |
@@ -22,7 +23,7 @@
 | Location | Contents | Entry the platform goes through (contract) |
 | --- | --- | --- |
 | `packages/product` | Product schema, tRPC routes, product env (`productEnv`), assistant tool contracts, e2e steps (`e2e.ts`) | `router.ts` (composes `appRouter`), `assistant-contracts.ts` (`ASSISTANT_AGENT_ID`, `ASSISTANT_PAGE_TOOL_NAMES`, `AssistantPageContext`); the `db:post-migrate` script |
-| `apps/server/src/product` | Product CLI, workers, assistant tools, instructions and bundled `SKILL.md` files | `index.ts`: `assistantAgents`, `serverProduct` (service name, readiness tables, status, metrics, background workers) |
+| `apps/server/src/product` | Product CLI, workers, REST/OpenAPI routes, assistant tools, instructions and bundled `SKILL.md` files | `index.ts`: `assistantAgents`, `serverProduct` (service name, readiness tables, `createRestApp`, status, metrics, background workers) |
 | `apps/web/src/product` | Chart/market/Finding components, App SEO, sitemap, assistant page context and tool rendering | `index.ts` (navigation, home page, Admin tabs and settings, footer, SEO, pricing copy, login page copy, sitemap), `assistant/index.tsx` (page context hook, page tools, renderers, welcome card) |
 | `apps/web/src/routes/**/(product)/` | Product pages and legal pages (each product has its own privacy policy/terms) | Pages that require sign-in go in `routes/_auth/(product)/`, admin pages in `routes/admin/(product)/`, so they inherit the parent layout's guards |
 

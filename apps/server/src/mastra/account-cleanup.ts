@@ -7,7 +7,9 @@ import { logError, logInfo } from "../logging";
 import { agUiAgentRunner } from "./agent-runner";
 import { ASSISTANT_AGENT_ID } from "@northwind/product/assistant-contracts";
 import { mastra } from "./index";
+import { eraseDeletedUserReplays } from "./postgres-agent-run-store";
 import { createUserRequestContext } from "./request-context";
+import { assistantHistoryStorage } from "./storage";
 import { scopedAssistantThreadId } from "./user-scoped-runner";
 
 // Agent memory exposes thread listing/deletion (see thread-routes.ts), but
@@ -19,14 +21,8 @@ type AssistantHistoryMemory = {
     page: number;
     perPage: number | false;
   }) => Promise<{ threads: { id: string }[] }>;
+  getThreadById: (input: { threadId: string }) => Promise<{ resourceId: string } | null>;
   deleteThread: (threadId: string) => Promise<void>;
-};
-
-type ObservationalMemoryStore = {
-  clearObservationalMemory: (
-    threadId: string | null,
-    resourceId: string,
-  ) => Promise<void>;
 };
 
 async function getUserMemory(userId: string): Promise<AssistantHistoryMemory> {
@@ -34,13 +30,6 @@ async function getUserMemory(userId: string): Promise<AssistantHistoryMemory> {
     .getAgent(ASSISTANT_AGENT_ID)
     .getMemory({ requestContext: createUserRequestContext(userId) as RequestContext });
   return memory as unknown as AssistantHistoryMemory;
-}
-
-function observationalMemoryStore(memory: AssistantHistoryMemory): ObservationalMemoryStore | null {
-  const storage = (memory as unknown as {
-    _storage?: { stores?: { memory?: ObservationalMemoryStore } };
-  })._storage;
-  return storage?.stores?.memory ?? null;
 }
 
 /**
@@ -52,6 +41,7 @@ function observationalMemoryStore(memory: AssistantHistoryMemory): Observational
  * without blocking the account delete.
  */
 async function deleteAssistantHistory(userId: string): Promise<void> {
+  await eraseDeletedUserReplays(userId);
   const memory = await getUserMemory(userId);
   const { threads } = await memory.listThreads({
     filter: { resourceId: userId },
@@ -60,17 +50,26 @@ async function deleteAssistantHistory(userId: string): Promise<void> {
     perPage: false,
   });
 
-  const observationalMemory = observationalMemoryStore(memory);
   const failures: string[] = [];
   for (const thread of threads) {
     try {
-      await agUiAgentRunner.deleteThreadHistory(
+      const replay = await agUiAgentRunner.deleteThreadHistory(
         scopedAssistantThreadId(userId, thread.id),
+        {
+          threadId: thread.id,
+          userId,
+          remove: async () => {
+            const locked = await memory.getThreadById({ threadId: thread.id });
+            if (locked && locked.resourceId !== userId) return;
+            if (locked) await memory.deleteThread(thread.id);
+            await pool.query(
+              `DELETE FROM mastra.mastra_thread_state WHERE "threadId" = $1`,
+              [thread.id],
+            );
+          },
+        },
       );
-      await memory.deleteThread(thread.id);
-      if (observationalMemory) {
-        await observationalMemory.clearObservationalMemory(thread.id, userId);
-      }
+      if (replay.active) throw new Error("Assistant conversation is still running.");
     } catch (error) {
       failures.push(thread.id);
       logError("assistant_account_cleanup_thread_failed", error, {
@@ -79,28 +78,19 @@ async function deleteAssistantHistory(userId: string): Promise<void> {
     }
   }
 
-  try {
-    if (observationalMemory) {
-      await observationalMemory.clearObservationalMemory(null, userId);
-    }
-  } catch (error) {
-    logError("assistant_account_cleanup_resource_memory_failed", error);
-  }
-
-  if (threads.length > 0) {
-    await pool.query(
-      `DELETE FROM mastra.mastra_thread_state WHERE "threadId" = ANY($1::text[])`,
-      [threads.map((thread) => thread.id)],
-    );
-  }
-  // Resource-scoped working memory has no delete API in this Mastra version.
-  await pool.query(`DELETE FROM mastra.mastra_resources WHERE id = $1`, [userId]);
-
+  // Keep shared resources available to any thread whose live run blocked cleanup.
   if (failures.length > 0) {
     throw new Error(
       `${failures.length} assistant conversation(s) could not be fully deleted`,
     );
   }
+
+  const domain = await assistantHistoryStorage.getStore("memory");
+  if (!domain) throw new Error("Assistant history storage is unavailable.");
+  await domain.clearObservationalMemory(null, userId);
+
+  // Resource-scoped working memory has no delete API in this Mastra version.
+  await pool.query(`DELETE FROM mastra.mastra_resources WHERE id = $1`, [userId]);
 
   logInfo("assistant_account_cleanup_completed", {
     threadCount: threads.length,

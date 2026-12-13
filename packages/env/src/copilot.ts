@@ -6,6 +6,19 @@ export const COPILOT_MODEL_PROVIDERS = [
 
 export type CopilotModelProvider = (typeof COPILOT_MODEL_PROVIDERS)[number];
 
+/**
+ * MIME types a provider accepts natively as signed HTTPS URLs without downloading
+ * or base64-encoding the file on the server.
+ */
+export function copilotUrlAttachmentMimeTypes(
+  provider: CopilotModelProvider,
+): readonly string[] {
+  if (provider === "openrouter") {
+    return ["image/png", "image/jpeg", "image/webp", "application/pdf"];
+  }
+  return ["image/png", "image/jpeg", "image/webp"];
+}
+
 export type CopilotModelSettings = {
   provider: CopilotModelProvider;
   model?: string;

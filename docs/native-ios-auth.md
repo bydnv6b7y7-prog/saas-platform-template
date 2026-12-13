@@ -7,9 +7,9 @@ Updated: 2026-09-13. Better Auth remains pinned to 1.7.2. Historical validation 
 ## Invariants
 
 - Better Auth owns identity and server-side sessions. Native iOS uses one long-lived default URLSession and the system HTTPCookieStorage.shared as its sole Cookie store. It never trusts a client-supplied subject as identity or persists Cookie copies in Keychain.
-- The same auth instance uses the same account database. Profile/password changes affect the shared account. Self-service account deletion is available server-side via `POST /api/auth/account/delete` (see [account deletion](./account-deletion.md)); a native in-app deletion screen or a deep link to the web `/_auth/account/delete` page satisfies App Store guideline 5.1.1(v).
+- The same auth instance uses the same account database. Profile/password changes affect the shared account. Self-service account deletion is available server-side via `POST /api/auth/account/delete` (see [account deletion](./account-deletion.md)); a native in-app deletion screen or a deep link to the web `/account/delete` page satisfies App Store guideline 5.1.1(v).
 - The web authorization-code client and callback URLs stay authoritative for web login. Native Google audiences require their configured iOS client ID; native Apple authentication uses the same application catalog identity as billing.
-- Apple StoreKit entitlements and Northwind Stripe billing remain separate product entitlements.
+- StoreKit and Stripe keep separate transaction records. The server combines valid Pro entitlements for the same account. See [subscriptions](./subscriptions.md).
 - Automated integration tests use an isolated in-memory Better Auth instance without database hooks, Stripe, outbound email or PostHog.
 
 ## Protocol
@@ -61,7 +61,7 @@ Provider groups remain disabled when absent and reject partial credentials. Mere
 
 ## Existing server effects and privacy
 
-The existing email signup hook records `user_signed_up` with the server user ID when PostHog is configured. The direct native `/sign-in/social` flow is not currently classified by that hook. A native SDK opt-out does not disable server-side analytics. Existing Stripe customer hooks and session IP/user-agent storage still apply to the shared service; the iOS privacy disclosure must include these server behaviors.
+With production capture enabled, email and supported social signups emit `user_signed_up`. A native signup through `/sign-in/social` with an ID token is classified as native and excluded from the Web activation sample. A native SDK opt-out does not disable server-side analytics. Existing Stripe customer hooks and session IP/user-agent storage still apply to the shared service; the iOS privacy disclosure must include these server behaviors.
 
 The Dokploy provisioner forwards the optional Google native audience only with a complete parent provider group, validates single-line values, and places it in the API environment. Apple identity comes from the shared catalog. The App Store configuration controls and distinct In-App Purchase credentials are documented in [the billing configuration contract](./app-store-subscriptions.md); they do not replace Sign in with Apple credentials. This configuration governance change does not provision or deploy any service.
 
@@ -136,7 +136,7 @@ authentication, tRPC and health endpoints to the API container, and web pages to
 the existing Mac Vite service through `host.docker.internal:3001`; other `/api`
 and `/internal` paths remain blocked. The ignored `apps/web/.env.local` sets
 both `VITE_SERVER_URL` and `VITE_WEB_URL` to this HTTPS origin. Vite explicitly
-allows this development hostname. See [Tunnel configuration](../infra/cloudflare/README.md).
+allows this development hostname.
 
 The real browser reached Apple's account sign-in page from the website's Apple
 button, using the expected Services ID, Return URL and `form_post` response

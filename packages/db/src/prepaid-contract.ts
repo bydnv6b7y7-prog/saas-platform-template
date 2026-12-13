@@ -78,6 +78,15 @@ export interface SubscriptionGrantBalance {
   availableAtomic: string;
 }
 
+export interface PrepaidPayment {
+  id: string;
+  sessionId: string;
+  paymentIntentId: string;
+  currency: string;
+  amountCents: number;
+  customerId?: string | null;
+}
+
 export interface PrepaidStore {
   grantSubscriptionPeriods(input: PaidSubscriptionPeriods): Promise<void>;
   endSubscriptionGrants(input: SubscriptionOwner & { endsAt: Date }): Promise<void>;
@@ -99,14 +108,9 @@ export interface PrepaidStore {
   findOrderByIntent(paymentIntentId: string): Promise<PrepaidOrder | null>;
   markCheckoutExpired(orderId: string): Promise<void>;
   bindCheckout(userId: string, id: string, sessionId: string): Promise<void>;
-  fulfill(input: {
-    id: string;
-    sessionId: string;
-    paymentIntentId: string;
-    currency: string;
-    amountCents: number;
-    customerId?: string | null;
-  }): Promise<void>;
+  confirmPayment(input: PrepaidPayment): Promise<void>;
+  fulfill(input: PrepaidPayment): Promise<void>;
+  balances(userId: string): Promise<{ subscriptionAtomic: string; purchasedAtomic: string; heldAtomic: string; expiresAt: string | null }>;
   summary(userId: string): Promise<{
     subscriptionAvailableAtomic: string;
     subscriptionGrants: SubscriptionGrantBalance[];

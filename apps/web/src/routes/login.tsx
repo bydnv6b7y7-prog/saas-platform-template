@@ -205,7 +205,7 @@ function SocialLinkError({
           type="button"
           variant="ghost"
           className="w-full text-muted-foreground"
-          onClick={() => navigate({ to: redirectTo ?? productHome.to })}
+          onClick={() => navigate({ href: redirectTo ?? productHome.to })}
         >
           Continue without connecting
         </Button>

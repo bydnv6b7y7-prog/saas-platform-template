@@ -71,6 +71,8 @@ describe("server analytics", () => {
         event: "user_signed_up",
         properties: {
           auth_method: "google",
+          signup_platform: "unknown",
+          observable_at_signup: false,
           event_source: "auth_database_hook",
         },
         timestamp: createdAt,

@@ -187,4 +187,81 @@ describe("Copilot runtime request boundary", () => {
     expect(response.status).toBe(200);
     expect(reservations).toBe(0);
   });
+
+  test("rejects inline base64 and unverified external attachments before consuming quota", async () => {
+    let reservations = 0;
+    const app = runtimeApp(
+      {
+        reserveRun: async () => {
+          reservations += 1;
+          return { allowed: true as const, reservation: { windows: [] } };
+        },
+      },
+      acceptedRun,
+    );
+
+    const makeBody = (part: unknown) =>
+      JSON.stringify({
+        threadId: "thread-1",
+        runId: "run-1",
+        state: {},
+        tools: [],
+        context: [],
+        forwardedProps: {},
+        messages: [{ id: "m-1", role: "user", content: [part] }],
+      });
+
+    const rawDataRes = await app.request(`http://localhost${runPath}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: makeBody({
+        type: "image",
+        source: { type: "data", value: "iVBORw0KGgo=", mimeType: "image/png" },
+      }),
+    });
+    expect(rawDataRes.status).toBe(400);
+    expect(await rawDataRes.json()).toMatchObject({ error: "inline_attachments_unsupported" });
+
+    const dataUriRes = await app.request(`http://localhost${runPath}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: makeBody({
+        type: "image",
+        source: { type: "url", value: "data:image/png;base64,iVBORw0KGgo=", mimeType: "image/png" },
+      }),
+    });
+    expect(dataUriRes.status).toBe(400);
+    expect(await dataUriRes.json()).toMatchObject({ error: "inline_attachments_unsupported" });
+
+    const externalRes = await app.request(`http://localhost${runPath}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: makeBody({
+        type: "document",
+        source: {
+          type: "url",
+          value: "https://evil.example.test/api/assistant/attachments/550e8400-e29b-41d4-a716-446655440000",
+          mimeType: "application/pdf",
+        },
+      }),
+    });
+    expect(externalRes.status).toBe(400);
+    expect(await externalRes.json()).toMatchObject({ error: "unsupported_attachment" });
+    expect(reservations).toBe(0);
+
+    const validRes = await app.request(`http://localhost${runPath}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: makeBody({
+        type: "image",
+        source: {
+          type: "url",
+          value: "/api/assistant/attachments/550e8400-e29b-41d4-a716-446655440000",
+          mimeType: "image/png",
+        },
+      }),
+    });
+    expect(validRes.status).toBe(200);
+    expect(reservations).toBe(1);
+  });
 });

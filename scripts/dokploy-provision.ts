@@ -37,8 +37,14 @@ import {
 import { stripeSecretMode } from "@northwind/env/stripe";
 import { productDeployment } from "@northwind/product/deployment";
 import { cloudflareEmailKeys, readCloudflareEmailConfiguration } from "@northwind/env/email";
+import { reportingDeploymentLines } from "@northwind/env/admin-deployment";
 import { appStoreDeploymentLines } from "@northwind/env/app-store-deployment";
-import { mergeEnvLines, parseDeployPolicy, setEnvFileValue } from "./deploy-config";
+import {
+  mergeEnvLines,
+  parseDeployPolicy,
+  resolveProductionProvisionEnv,
+  setEnvFileValue,
+} from "./deploy-config";
 
 const ENV_FILE = new URL("../.env.dokploy.local", import.meta.url).pathname;
 dotenv.config({ path: ENV_FILE });
@@ -58,6 +64,7 @@ const IMAGE_TAG = process.env.DOCKER_IMAGE_TAG?.trim() || (await Bun.$`git rev-p
 const VITE_SERVER_URL = process.env.VITE_SERVER_URL;
 const VITE_WEB_URL = process.env.VITE_WEB_URL;
 const POLICY = parseDeployPolicy(process.env);
+const reportingEnvLines = reportingDeploymentLines(process.env);
 const POSTHOG_PROJECT_TOKEN = process.env.POSTHOG_PROJECT_TOKEN?.trim();
 const POSTHOG_HOST = (process.env.POSTHOG_HOST ?? POSTHOG_INGESTION_HOST).trim();
 const ANALYTICS_PRIVACY_MODE =
@@ -325,22 +332,17 @@ async function main() {
     .map((userId) => userId.trim())
     .filter(Boolean);
   const adminUserIds = [...new Set(adminUserIdList)].join(",");
-  const configuredCopilotProvider = (
-    process.env.COPILOT_MODEL_PROVIDER ??
-    localEnv.COPILOT_MODEL_PROVIDER ??
-    "openai-compatible"
-  ).trim();
-  const copilotModel = (
-    process.env.COPILOT_MODEL ?? localEnv.COPILOT_MODEL ?? ""
-  ).trim();
-  const deepseekApiKey =
-    process.env.DEEPSEEK_API_KEY ?? localEnv.DEEPSEEK_API_KEY ?? "";
-  const openrouterApiKey =
-    process.env.OPENROUTER_API_KEY ?? localEnv.OPENROUTER_API_KEY ?? "";
-  const llmApiKey = process.env.LLM_API_KEY ?? localEnv.LLM_API_KEY ?? "";
-  const llmBaseUrl = process.env.LLM_BASE_URL ?? localEnv.LLM_BASE_URL ?? "";
-  const llmModel = process.env.LLM_MODEL ?? localEnv.LLM_MODEL ?? "";
-  let betterAuthSecret = deployEnv.BETTER_AUTH_SECRET?.trim() ?? "";
+  // Production secrets & AI provider credentials come strictly from .env.dokploy.local / process.env,
+  // never silently inherited from local apps/server/.env.
+  const prodSettings = resolveProductionProvisionEnv(process.env, localEnv);
+  const configuredCopilotProvider = prodSettings.copilotModelProvider;
+  const copilotModel = prodSettings.copilotModel;
+  const deepseekApiKey = prodSettings.deepseekApiKey;
+  const openrouterApiKey = prodSettings.openrouterApiKey;
+  const llmApiKey = prodSettings.llmApiKey;
+  const llmBaseUrl = prodSettings.llmBaseUrl;
+  const llmModel = prodSettings.llmModel;
+  let betterAuthSecret = prodSettings.betterAuthSecret;
   if (!betterAuthSecret) {
     const crypto = await import("node:crypto");
     betterAuthSecret = crypto.randomBytes(32).toString("base64url");
@@ -498,17 +500,51 @@ async function main() {
     `CORS_ORIGIN=${VITE_WEB_URL}`,
     `ADMIN_USER_IDS=${adminUserIds}`,
     `DEPLOY_STAGE=${POLICY.stage}`,
-    `LOG_LEVEL=${localEnv.LOG_LEVEL || "info"}`,
-    `HTTP_LOG_SAMPLE_RATE=${localEnv.HTTP_LOG_SAMPLE_RATE || "0.1"}`,
-    `HTTP_SLOW_REQUEST_MS=${localEnv.HTTP_SLOW_REQUEST_MS || "1000"}`,
-    `MASTRA_TRACE_RETENTION_DAYS=${localEnv.MASTRA_TRACE_RETENTION_DAYS || "14"}`,
-    `ASSISTANT_CONTEXT_TOKEN_LIMIT=${localEnv.ASSISTANT_CONTEXT_TOKEN_LIMIT || "32000"}`,
-    ...(localEnv.METRICS_TOKEN ? [`METRICS_TOKEN=${localEnv.METRICS_TOKEN}`] : []),
+    `LOG_LEVEL=${prodSettings.logLevel}`,
+    `HTTP_LOG_SAMPLE_RATE=${prodSettings.httpLogSampleRate}`,
+    `HTTP_SLOW_REQUEST_MS=${prodSettings.httpSlowRequestMs}`,
+    `MASTRA_TRACE_RETENTION_DAYS=${prodSettings.mastraTraceRetentionDays}`,
+    `ASSISTANT_CONTEXT_TOKEN_LIMIT=${prodSettings.assistantContextTokenLimit}`,
+    ...(prodSettings.metricsToken ? [`METRICS_TOKEN=${prodSettings.metricsToken}`] : []),
     ...productDeployment.serverEnv(process.env, localEnv),
   ];
+  const existingApps = environment.applications ?? [];
+  const results: Record<string, string> = {};
+  const worker = productDeployment.worker;
+
+  // Provision the worker application first when declared so its resolved Dokploy internal
+  // hostname (`appName`) can be injected into `productDeployment.apiEnv`.
+  let resolvedWorkerAppName: string | undefined;
+  if (worker) {
+    const workerName = `${PROJECT}-${worker.name}`;
+    const existingWorker = existingApps.find((a) => a.name === workerName);
+    let workerApplicationId = existingWorker?.applicationId;
+    if (!workerApplicationId) {
+      const created = await api<{ applicationId: string }>("application.create", {
+        name: workerName,
+        appName: workerName.replaceAll("-", "").slice(0, 30),
+        description: workerName,
+        environmentId,
+      });
+      workerApplicationId = created.applicationId;
+      console.log(`[provision] application 已创建：${workerName} (${workerApplicationId})`);
+    } else {
+      console.log(`[provision] application 已存在：${workerName} (${workerApplicationId})`);
+    }
+    const workerDetail = await api<AppRow>("application.one", {
+      applicationId: workerApplicationId,
+    });
+    resolvedWorkerAppName = workerDetail.appName || undefined;
+    results.worker = workerApplicationId;
+  }
+
+  const workerExtraEnvLines = productDeployment.workerEnv?.(process.env, localEnv) ?? [];
+
   // External AI credentials belong only in the API process.
   const externalAiEnvLines = [
-    ...productDeployment.apiEnv(process.env, localEnv),
+    ...productDeployment.apiEnv(process.env, localEnv, {
+      ...(resolvedWorkerAppName ? { workerAppName: resolvedWorkerAppName } : {}),
+    }),
     ...(llmApiKey ? [`LLM_API_KEY=${llmApiKey}`] : []),
     ...(llmBaseUrl ? [`LLM_BASE_URL=${llmBaseUrl}`] : []),
     ...(llmModel ? [`LLM_MODEL=${llmModel}`] : []),
@@ -551,7 +587,6 @@ async function main() {
   const posthogEnvLines = analyticsEnabled
     ? [`POSTHOG_PROJECT_TOKEN=${POSTHOG_PROJECT_TOKEN}`, `POSTHOG_HOST=${posthogHostUrl.origin}`]
     : [];
-  const worker = productDeployment.worker;
   const apps: Array<{
     role: "migration" | "server" | "web" | "worker";
     name: string;
@@ -587,6 +622,7 @@ async function main() {
         ...prepaidEnvLines,
         ...appStoreEnvLines,
         ...posthogEnvLines,
+        ...reportingEnvLines,
         "APP_PROCESS_NAME=api",
       ].join("\n"),
       domain: { host: API_HOST, port: 3000 },
@@ -611,19 +647,19 @@ async function main() {
       role: "worker" as const,
       name: `${PROJECT}-${worker.name}`,
       image: `${REGISTRY_URL}/${NS}/${SERVER_IMAGE}:${IMAGE_TAG}`,
-      env: mergeEnvLines(serverEnvLines, [...worker.env, "APP_PROCESS_NAME=worker"]).join("\n"),
+      env: mergeEnvLines(serverEnvLines, [
+        ...worker.env,
+        ...workerExtraEnvLines,
+        "APP_PROCESS_NAME=worker",
+      ]).join("\n"),
       command: worker.command,
       ...(worker.volume ? { mount: { volumeName: `${PROJECT}-${worker.volume.name}`, mountPath: worker.volume.mountPath } } : {}),
     }] : []),
   ];
 
-  const existingApps = environment.applications ?? [];
-  const results: Record<string, string> = {};
-
   for (const spec of apps) {
     // 4a) 找/建应用
-    let app = existingApps.find((a) => a.name === spec.name);
-    let applicationId = app?.applicationId;
+    let applicationId = results[spec.role] ?? existingApps.find((a) => a.name === spec.name)?.applicationId;
     if (!applicationId) {
       const created = await api<{ applicationId: string }>("application.create", {
         name: spec.name,
@@ -633,7 +669,7 @@ async function main() {
       });
       applicationId = created.applicationId;
       console.log(`[provision] application 已创建：${spec.name} (${applicationId})`);
-    } else {
+    } else if (!results[spec.role]) {
       console.log(`[provision] application 已存在：${spec.name} (${applicationId})`);
     }
     results[spec.role] = applicationId;
@@ -736,7 +772,7 @@ async function main() {
   console.log(`  web:     ${results.web} → ${VITE_WEB_URL}`);
   if (results.worker) console.log(`  worker:  ${results.worker}`);
   console.log(`✅ 拓扑已就绪（${POLICY.stage}）：postgres + migration + server(API) + web${results.worker ? " + worker" : ""}；`);
-  console.log("   发布顺序由 workflow 固定为 migration → server → web → worker。下一步：bun run deploy:github");
+  console.log("   发布顺序由 workflow 固定为 migration → worker → server → web。下一步：bun run deploy:github");
 }
 
 main().catch((err) => {

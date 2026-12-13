@@ -18,6 +18,7 @@ export const pool = new pg.Pool({
 });
 
 export const db = drizzle({ client: pool, schema });
+export { adminReadinessFields } from "./admin-readiness";
 
 // 供 apps/server 采集器等使用方直接复用，避免各自安装 drizzle-orm 造成版本漂移
 export {
@@ -27,6 +28,7 @@ export {
   eq,
   gt,
   gte,
+  ilike,
   inArray,
   isNotNull,
   isNull,

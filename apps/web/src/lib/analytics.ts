@@ -1,3 +1,5 @@
+import { productEventProperties } from "@/product";
+import { paidPlans } from "@northwind/billing";
 import type {
   AnalyticsEventMap,
   AnalyticsEventName,
@@ -33,11 +35,13 @@ const PATH_PROPERTY_KEYS = [
   "$session_entry_pathname",
   "$initial_pathname",
 ] as const;
-const SEARCH_TERM_PROPERTY_KEYS = [
-  "ph_keyword",
-  "$initial_ph_keyword",
-  "$session_entry_ph_keyword",
-] as const;
+// Keep the protocol fields needed for delivery and anonymous-to-account linking.
+// Super properties, arbitrary user traits and message content never pass through.
+const PROTOCOL_KEYS = new Set([
+  "token", "distinct_id", "$distinct_id", "$anon_distinct_id", "$user_id", "$device_id",
+  "$session_id", "$window_id", "$insert_id", "$is_identified", "$process_person_profile",
+  "$lib", "$lib_version", "$time", "$timezone_offset", "$geoip_disable", "$groups_disabled",
+]);
 const INITIAL_PERSON_INFO_URL_KEYS = ["r", "u"] as const;
 const POSTHOG_CONSENT_STORAGE_PREFIX = "__ph_opt_in_out_";
 
@@ -46,6 +50,21 @@ let analyticsLoad: Promise<PostHog | null> | null = null;
 let analyticsDisabled = false;
 let analyticsCapturing = false;
 let analyticsIdentityReady = false;
+let identityVersion = 0;
+let identity: string | undefined;
+
+export function allowsProductAnalytics(path: string, impersonatedBy?: string | null) {
+  return !impersonatedBy && !/^\/admin(?:\/|$)/i.test(path);
+}
+
+export function analyticsSignupHeaders() {
+  return canCapture() && analyticsCapturing ? { "X-Analytics-Sample": "web" } : undefined;
+}
+
+function canCapture() {
+  return analyticsIdentityReady && getAnalyticsConsent() === "granted" &&
+    typeof window !== "undefined" && allowsProductAnalytics(window.location.pathname);
+}
 
 type AnalyticsIdentityClient = Pick<
   PostHog,
@@ -156,6 +175,7 @@ export function sanitizeAnalyticsUrl(value: string): string {
     if (url.origin !== "https://analytics.invalid" && !["http:", "https:"].includes(url.protocol)) {
       return "redacted";
     }
+    if (!allowsProductAnalytics(url.pathname)) return "redacted";
     if (/^\/s\/[^/]+/.test(url.pathname)) url.pathname = "/s/redacted";
     url.username = "";
     url.password = "";
@@ -188,27 +208,43 @@ function sanitizeInitialPersonInfo(
   return Object.keys(sanitized).length > 0 ? sanitized : undefined;
 }
 
-function sanitizeAnalyticsProperties(
-  properties: AnalyticsProperties,
-): AnalyticsProperties {
-  const sanitized = { ...properties };
+function sanitizeAnalyticsProperties(properties: AnalyticsProperties, protocol = false): AnalyticsProperties {
+  const safe: AnalyticsProperties = {};
   for (const key of [...URL_PROPERTY_KEYS, ...PATH_PROPERTY_KEYS]) {
-    if (typeof sanitized[key] === "string") {
-      sanitized[key] = sanitizeAnalyticsUrl(sanitized[key]);
+    if (typeof properties[key] === "string") safe[key] = sanitizeAnalyticsUrl(properties[key]);
+  }
+  for (const [key, value] of Object.entries(properties)) {
+    if (protocol && PROTOCOL_KEYS.has(key) && ["string", "number", "boolean"].includes(typeof value)) {
+      safe[key] = value;
+    }
+    if (/^(?:\$(?:initial|session_entry)_)?utm_(source|medium|campaign)$/.test(key) &&
+        typeof value === "string" && /^[a-z0-9_.-]{1,48}$/i.test(value)) safe[key] = value;
+    if (/^\$(?:(initial|session_entry)_)?referring_domain$/.test(key) &&
+        typeof value === "string" && (value === "$direct" || /^[a-z0-9.-]{1,253}$/i.test(value))) safe[key] = value;
+  }
+  const initial = sanitizeInitialPersonInfo(properties.$initial_person_info);
+  if (initial) safe.$initial_person_info = initial;
+  return safe;
+}
+
+function eventProperties(event: string, props: AnalyticsProperties) {
+  if (event === "$pageview" || event === "$identify") return {};
+  if (event === "assistant_opened" && (props.source === "page_cta" || props.source === "floating_orb")) {
+    return { source: props.source, path: typeof props.path === "string" ? sanitizeAnalyticsUrl(props.path) : "redacted" };
+  }
+  const interval: unknown = props.billing_interval;
+  if (interval === "month" || interval === "year") {
+    const billing = { billing_interval: interval, plan: paidPlans[interval].id };
+    if (event === "billing_interval_selected") return { billing_interval: interval };
+    if (event === "billing_checkout_started" && props.plan === billing.plan && props.currency === "USD" &&
+        Number.isSafeInteger(props.list_price_minor) && props.list_price_minor > 0) {
+      return { ...billing, currency: "USD", list_price_minor: props.list_price_minor };
+    }
+    if (event === "billing_checkout_failed" && props.plan === billing.plan) {
+      return { ...billing, failure_kind: props.failure_kind === "request_error" ? "request_error" : "unknown" };
     }
   }
-  for (const key of SEARCH_TERM_PROPERTY_KEYS) delete sanitized[key];
-
-  const initialPersonInfo = sanitizeInitialPersonInfo(
-    sanitized.$initial_person_info,
-  );
-  if (initialPersonInfo) {
-    sanitized.$initial_person_info = initialPersonInfo;
-  } else {
-    delete sanitized.$initial_person_info;
-  }
-
-  return sanitized;
+  return productEventProperties(event, props);
 }
 
 export function sanitizeAnalyticsCapture(
@@ -216,9 +252,11 @@ export function sanitizeAnalyticsCapture(
 ): CaptureResult | null {
   if (!result) return null;
 
+  const properties = eventProperties(result.event, result.properties);
+  if (!properties) return null;
   const sanitized: CaptureResult = {
-    ...result,
-    properties: sanitizeAnalyticsProperties(result.properties),
+    uuid: result.uuid, event: result.event, timestamp: result.timestamp,
+    properties: { ...sanitizeAnalyticsProperties(result.properties, true), ...properties },
   };
   if (result.$set) {
     sanitized.$set = sanitizeAnalyticsProperties(result.$set);
@@ -263,7 +301,7 @@ async function loadAnalytics(): Promise<PostHog | null> {
         defaults: "2026-08-30",
         advanced_disable_flags: true,
         autocapture: false,
-        before_send: sanitizeAnalyticsCapture,
+        before_send: (result) => canCapture() ? sanitizeAnalyticsCapture(result) : null,
         capture_dead_clicks: false,
         capture_exceptions: false,
         capture_pageleave: false,
@@ -282,8 +320,8 @@ async function loadAnalytics(): Promise<PostHog | null> {
         respect_dnt: true,
       });
       analyticsClient = posthog;
-      if (getAnalyticsConsent() !== "granted" || !analyticsIdentityReady) {
-        clearAndDisableAnalytics(posthog);
+      if (!canCapture()) {
+        if (getAnalyticsConsent() !== "granted") clearAndDisableAnalytics(posthog);
         return null;
       }
       posthog.opt_in_capturing({ captureEventName: false });
@@ -299,13 +337,14 @@ async function loadAnalytics(): Promise<PostHog | null> {
 }
 
 function withAnalytics(action: (client: PostHog) => void): void {
-  if (getAnalyticsConsent() !== "granted" || !analyticsIdentityReady) return;
+  if (!canCapture()) return;
+  const version = identityVersion;
 
   const run = (client: PostHog | null) => {
     if (
       !client ||
-      getAnalyticsConsent() !== "granted" ||
-      !analyticsIdentityReady
+      !canCapture() ||
+      identityVersion !== version
     ) {
       return;
     }
@@ -324,11 +363,12 @@ function withAnalytics(action: (client: PostHog) => void): void {
 }
 
 export function suspendAnalyticsIdentity(): void {
+  identityVersion++;
   analyticsIdentityReady = false;
 }
 
 export function disableAnalytics(): void {
-  analyticsIdentityReady = false;
+  suspendAnalyticsIdentity();
   analyticsCapturing = false;
   persistBrowserPostHogConsent("denied");
   const disable = (client: PostHog | null) => {
@@ -438,6 +478,8 @@ export function applyAnalyticsIdentityAndCapturePageview(
 }
 
 export function captureAnalyticsPageview(userId: string | undefined): void {
+  if (identity !== userId) identityVersion++;
+  identity = userId;
   analyticsIdentityReady = true;
   withAnalytics((client) =>
     applyAnalyticsIdentityAndCapturePageview(client, userId),
@@ -445,8 +487,7 @@ export function captureAnalyticsPageview(userId: string | undefined): void {
 }
 
 export function resetAnalyticsIdentity(): void {
-  analyticsIdentityReady = true;
-  withAnalytics((client) =>
-    applyAnalyticsIdentityAction(client, "reset", undefined),
-  );
+  suspendAnalyticsIdentity();
+  identity = undefined;
+  try { analyticsClient?.reset(true); } catch { /* Do not prevent sign-out. */ }
 }

@@ -22,6 +22,9 @@
     "@trpc/server": "catalog:",
     "dotenv": "catalog:",
     "drizzle-orm": "catalog:",
+    "micromark": "^4.0.3",
+    "micromark-extension-gfm": "^3.0.0",
+    "micromark-extension-math": "^3.1.0",
     "zod": "catalog:"
   },
   "devDependencies": {

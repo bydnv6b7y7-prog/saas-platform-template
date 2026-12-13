@@ -43,12 +43,8 @@ export default function Header({
         } as const,
       ]
     : links;
-  const mobileGridClass =
-    navigationLinks.length >= 4
-      ? "grid-cols-4"
-      : navigationLinks.length === 3
-        ? "grid-cols-3"
-        : "grid-cols-2";
+  // Keep the mobile bottom bar strictly single-row; Admin stays accessible from UserMenu.
+  const mobileNavigationLinks = links;
 
   return (
     <>
@@ -112,18 +108,18 @@ export default function Header({
 
       <nav
         aria-label="Primary"
-        className={`app-chrome fixed inset-x-0 bottom-0 z-50 grid border-t border-border/70 px-2 pb-[env(safe-area-inset-bottom)] md:hidden ${mobileGridClass}`}
+        className="app-chrome fixed inset-x-0 bottom-0 z-50 flex items-stretch border-t border-border/70 px-1.5 pb-[env(safe-area-inset-bottom)] md:hidden"
       >
-        {navigationLinks.map(({ to, label, icon: Icon }) => (
+        {mobileNavigationLinks.map(({ to, label, icon: Icon }) => (
           <Link
             key={to}
             to={to}
-            className="group flex min-h-16 flex-col items-center justify-center gap-1 rounded-xl text-[11px] font-medium outline-none transition-colors active:bg-muted/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+            className="group flex min-h-16 min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-xl px-0.5 text-[10.5px] leading-tight font-medium outline-none transition-colors active:bg-muted/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
             activeProps={{ className: "bg-brand/10 text-brand" }}
             inactiveProps={{ className: "text-muted-foreground" }}
           >
-            <Icon className="size-5" strokeWidth={1.9} aria-hidden="true" />
-            {label}
+            <Icon className="size-5 shrink-0" strokeWidth={1.9} aria-hidden="true" />
+            <span className="max-w-full truncate">{label}</span>
             <span
               className="h-0.5 w-5 rounded-full bg-transparent transition-colors group-data-[status=active]:bg-brand"
               aria-hidden="true"

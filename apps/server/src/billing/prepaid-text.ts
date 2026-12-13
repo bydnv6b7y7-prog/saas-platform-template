@@ -22,7 +22,7 @@ const textRequest = z.strictObject({
 type TextStore = Pick<PrepaidStore, "getRun" | "reserveRun" | "releaseRun" | "settleRun">;
 
 type TextDependencies = {
-  getSession: (headers: Headers) => Promise<{ user: { id: string } } | null>;
+  getSession: (headers: Headers) => Promise<{ user: { id: string }; session?: { impersonatedBy?: string | null } } | null>;
   store: () => TextStore | null;
   config: typeof getPrepaidConfig;
   allowed: typeof prepaidMutationAllowed;
@@ -72,6 +72,7 @@ export function createPrepaidTextApp(overrides: Partial<TextDependencies> = {}) 
   app.get(`${path}/:id`, async c => {
     const session = await d.getSession(c.req.raw.headers);
     if (!session) return c.json({ error: "unauthorized" }, 401);
+    if (session.session?.impersonatedBy) return c.json({ error: "impersonation_forbidden" }, 403);
     if (!prepaidAccountMatches(c.req.raw, session.user.id)) return c.json({ error: "account_changed_reload" }, 409);
     const id = z.uuid().safeParse(c.req.param("id"));
     if (!id.success) return c.json({ error: "invalid_request" }, 400);
@@ -85,6 +86,7 @@ export function createPrepaidTextApp(overrides: Partial<TextDependencies> = {}) 
     if (!d.allowed(c.req.raw)) return c.json({ error: "invalid_origin_or_content_type" }, 403);
     const session = await d.getSession(c.req.raw.headers);
     if (!session) return c.json({ error: "unauthorized" }, 401);
+    if (session.session?.impersonatedBy) return c.json({ error: "impersonation_forbidden" }, 403);
     if (!prepaidAccountMatches(c.req.raw, session.user.id)) return c.json({ error: "account_changed_reload" }, 409);
     const parsed = textRequest.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request" }, 400);

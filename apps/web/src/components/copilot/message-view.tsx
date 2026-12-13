@@ -1,3 +1,4 @@
+import { AssistantReply, useToolReceiptDisplay } from "@/product/assistant";
 import { CopilotChatMessageView } from "@copilotkit/react-core/v2";
 import { LoaderCircle } from "lucide-react";
 import type { ComponentProps } from "react";
@@ -11,9 +12,14 @@ export const AssistantMessageView = Object.assign(
     children: _children,
     ...props
   }: ComponentProps<typeof CopilotChatMessageView>) {
-    const { phase } = useAssistantControl();
+    const { activeTools, phase } = useAssistantControl();
+    const displayReceipts = useToolReceiptDisplay(activeTools);
     return (
-      <CopilotChatMessageView {...props}>
+      <CopilotChatMessageView
+        {...props}
+        transformMessages={displayReceipts}
+        assistantMessage={AssistantReply}
+      >
         {({ messageElements, interruptElement }) => (
           <>
             {messageElements}

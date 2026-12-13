@@ -13,7 +13,8 @@
 import { mkdir, rm } from "node:fs/promises";
 import { parseArgs } from "node:util";
 
-import { runGoldenPath, type StepResult } from "../test/e2e/golden-path";
+import { checkAssistantReadiness, runGoldenPath, type StepResult } from "../test/e2e/golden-path";
+import { adminReadinessFields } from "../packages/db/src/admin-readiness";
 import { productE2E } from "../packages/product/e2e";
 import { startMockLlm } from "../test/e2e/mock-llm";
 import { buildE2EComposeConfig, resolveServicePort } from "./e2e-runtime";
@@ -102,6 +103,7 @@ const serverEnv: Record<string, string> = {
   BETTER_AUTH_URL: apiUrl,
   CORS_ORIGIN: webUrl,
   EMAIL_DEV_MAILPIT_URL: mailpitUrl,
+  FEEDBACK_NOTIFY_EMAIL: "feedback-e2e@example.invalid",
   APP_STORE_ENABLED: "false",
   COPILOT_MODEL_PROVIDER: "openai-compatible",
   LLM_API_KEY: "e2e",
@@ -201,6 +203,37 @@ try {
     await waitFor(`${webUrl}/version.json`);
     const ready = await fetch(`${apiUrl}/readyz`).then((response) => response.json() as Promise<{ status?: string }>);
     if (ready.status !== "ready") throw new Error(`API is not ready: ${JSON.stringify(ready)}`);
+  });
+
+  await phase("assistant readiness reflects missing run storage", async () => {
+    const db = new Bun.SQL(databaseUrl);
+    try {
+      await checkAssistantReadiness(apiUrl, db);
+    } finally {
+      await db.close();
+    }
+  });
+
+  await phase("admin readiness and restore checks require reporting fields", async () => {
+    const db = new Bun.SQL(databaseUrl);
+    const verify = await Bun.file(new URL("./verify-restored-schema.sql", import.meta.url)).text();
+    try {
+      if ((await db.unsafe(verify)).length !== 1) throw new Error("Missing restore receipt on a fresh database");
+      for (const [table, field] of adminReadinessFields) {
+        await db.unsafe(`ALTER TABLE public.${table} RENAME COLUMN ${field} TO hidden_test_field`);
+        try {
+          const response = await fetch(apiUrl + "/readyz");
+          if (response.status !== 503 || (await db.unsafe(verify)).length !== 0) {
+            throw new Error("Schema fault was not detected for " + table + "." + field);
+          }
+        } finally {
+          await db.unsafe(`ALTER TABLE public.${table} RENAME COLUMN hidden_test_field TO ${field}`);
+        }
+      }
+      await waitFor(apiUrl + "/readyz");
+    } finally {
+      await db.close();
+    }
   });
 
   console.log("• browser golden path");

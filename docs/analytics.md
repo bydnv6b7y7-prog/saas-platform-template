@@ -13,7 +13,9 @@ PostHog is the analytics destination for browser behavior, acquisition attributi
 | Anonymous acquisition | `posthog-js` browser identity | UTM/referrer properties persist in PostHog browser storage only while analytics is enabled and before authentication. Activity collected while disabled is neither sent nor replayed later. |
 | Approximate geography | Browser requests may be enriched by PostHog; server events set `disableGeoip: true`; the PostHog project owns raw-IP discard | Derived browser geography may be retained for analysis, but the raw client address must be discarded at ingestion. Enabling discard is prospective and does not delete historical IP data. |
 | Account identity | Better Auth `user.id` | `identify(user.id)` merges pre-login browser activity; logout calls `reset()`. Email is never the distinct ID. |
-| Signup | Better Auth user-create database hook | `user_signed_up` is emitted once from the server for email and social signup. |
+| Signup | Better Auth user-create database hook | `user_signed_up` | Auth server | `auth_method`, `signup_platform`, `observable_at_signup`, `event_source` |
+| `note_created` | Successful Web save | `definition_version`, `source`, `has_attachment`. Page and confirmed assistant saves share the same contract. |
+| `payment_succeeded` | Payment verifier | `channel`, `product`, `event_source`, `purchase_type`. Identifiable verified positive payments use the event time and a deterministic deduplication ID. |
 | Checkout intent | Pricing action in the browser | `billing_checkout_started` means the authenticated client requested Hosted Checkout; it is not revenue. |
 | Subscription activation | Verified Stripe webhook through Better Auth | `subscription_started` is emitted only after Stripe confirms the subscription. Stripe event time and a deterministic UUID make webhook retries idempotent. |
 | Cancellation / end | Verified Stripe webhook through Better Auth | Scheduled cancellation and actual subscription end remain separate events. |
@@ -35,9 +37,9 @@ The shared type contract lives in `packages/analytics/src/index.ts`. A product a
 | `subscription_cancel_scheduled` | Stripe webhook | plan, interval, status |
 | `subscription_ended` | Stripe webhook | plan, interval, status |
 
-While analytics is enabled under the effective policy and user preference, the browser explicitly captures `$pageview` and campaign properties on path changes. Page-leave and generic autocapture events are disabled in favor of the shared, typed event contract. The SDK's automatic `$opt_in` event is suppressed because an enabled technical capture state does not necessarily mean the visitor explicitly consented. Session replay, exception capture, surveys, heatmaps, dead-click capture, arbitrary element attributes, and page text are disabled. Every URL query string, hash, and embedded credential is removed before an event is sent, and share-token paths are redacted. This includes PostHog's nested `$initial_person_info` URL and referrer fields, not only top-level URL properties. Browser events intentionally allow PostHog to derive approximate geographic properties from the connection address before the project discards that raw address. Campaign attribution still works because the SDK extracts UTM values into dedicated campaign properties before the event sanitizer runs.
+Browser capture requires the effective policy to allow it. The browser filters paths and campaign fields, suppresses product events in Admin, staff and impersonated sessions, and resets identity on logout or withdrawal. Autocapture, replay and generic error capture stay off. Keep query strings, email, content, raw errors and payment references out of analytics.
 
-The browser choice controls optional device analytics. Server-side signup and Stripe subscription lifecycle events are generated independently from authoritative account and billing systems and use no browser storage. Keep that distinction explicit in the privacy policy; do not describe the browser switch as an account-wide deletion or suppression control.
+Server business events have a separate policy. Production capture checks the current account and staff role and pauses during deletion. Browser preferences govern device analytics. The signup observability signal determines activation eligibility only. Explain both forms of processing in the privacy notice.
 
 ## Regional policy
 
@@ -65,21 +67,12 @@ POSTHOG_HOST=https://us.i.posthog.com
 
 Browser events use the first-party Cloudflare Worker as `api_host`; the SDK keeps `ui_host=https://us.posthog.com` so links, the toolbar, and replay tooling remain associated with the US Cloud project. The Worker must forward the trusted Cloudflare client address as `X-Forwarded-For` so PostHog derives user geography rather than proxy geography, strip inbound cookies, and preserve the documented `/static/*`, `/array/*`, and API routing behavior. Server events bypass the Worker and go directly to the US ingestion host. The two runtimes share a project token and identity contract, but intentionally do not share an ingestion host.
 
-`list_price_minor` is catalog price context in the currency's minor unit; it is not recognized revenue. Actual revenue must come from a successful payment source such as a paid Stripe invoice or a PostHog Stripe source.
+The template allows PostHog to be disabled. If `REQUIRED_INTEGRATIONS` includes `posthog`, configure both runtime tokens and the intended hosts. Re-provision after server changes and rebuild the Web image after browser changes. Ingestion failures must leave signup, payment and product use available. Review the processing agreement, project region, retention and raw-IP discard settings before collecting production data.
 
-The token may remain unset for local development and tests. A formal production release must fail closed during build, provisioning, or readiness validation when either runtime token or its intended host is absent or invalid; production must never silently ship with analytics disabled. After a correctly configured release is running, SDK loading errors, blocked browser requests, proxy failures, and PostHog outages remain non-blocking and must never interrupt product flows. Use the same `POSTHOG_PROJECT_TOKEN` repository secret for both runtimes, `VITE_POSTHOG_HOST` as the browser proxy repository variable, and `POSTHOG_HOST` as the direct server-ingestion repository variable. Run the Dokploy provisioner after initial setup and every server token or host rotation; browser token or proxy changes require a new Web image build. Production smoke checks verify the API host through readiness metadata and the browser proxy through the Web CSP without sending synthetic events to PostHog.
+## Admin growth metrics
 
-Before production traffic, product/legal must confirm the PostHog data-processing agreement, selected project region/ingestion host, and any required international-transfer safeguards. In PostHog project settings, enable **Discard client IP data**, keep GeoIP enrichment enabled for browser events, and set an approved retention period. Browser code intentionally permits GeoIP enrichment so PostHog can derive approximate country, region, city, and time-zone properties before discarding the raw client address. Server-generated events keep `disableGeoip: true` because their network address belongs to application infrastructure, not the user. Data-subject deletion requests must include the PostHog person and associated events keyed by the internal Better Auth user ID. Account deletion now schedules this automatically (best-effort) when `POSTHOG_PERSONAL_API_KEY` and `POSTHOG_PROJECT_ID` are both configured; without them the person deletion step is skipped and logged — set both variables to complete deletion coverage.
+Follow the [Admin setup guide](./admin-implementation.zh-CN.md) (Chinese) for the UTC `admin_growth_v1` endpoint and read-only credentials. Report visitors, 24-hour activation, activity, retention and attribution for the observable sample separately from local account totals. Update the definition version, query and fixtures together when changing the core action. Use separate credentials for [person and event deletion](./account-deletion.md).
 
-## Initial PostHog views
-
-After the first production events arrive, configure:
-
-1. Conversion goals for `user_signed_up` and `subscription_started`.
-2. A funnel: pricing `$pageview` → `billing_checkout_started` → `subscription_started`.
-3. Signup and subscription breakdowns by initial UTM source, initial referring domain, latest UTM source, plan, and billing interval.
-4. A retention view based on identified users returning to rankings or opening Northwind AI.
-
-The connected PostHog project currently reports in UTC. Keep dashboard bucketing in UTC until the business reporting timezone is explicitly changed.
+`list_price_minor` describes the catalog. Checkout and subscription activation measure behavior. `payment_succeeded` supports funnel analysis. Sales, refunds and net totals come from Stripe reconciliation and the Apple Subscriber Report. Reporting jobs never replay analytics events.
 
 Official references: [JavaScript Web SDK](https://posthog.com/docs/libraries/js), [Cloudflare reverse proxy](https://posthog.com/docs/advanced/proxy/cloudflare), [discarding IP addresses at project level](https://posthog.com/docs/privacy/data-storage#discarding-ip-addresses-at-project-level), [identifying users](https://posthog.com/docs/getting-started/identify-users), [UTM segmentation](https://posthog.com/docs/data/utm-segmentation), [Node.js SDK](https://posthog.com/docs/libraries/node), and [event deduplication](https://posthog.com/docs/data/events#event-deduplication).

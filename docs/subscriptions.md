@@ -2,10 +2,12 @@
 
 **English** | [简体中文](subscriptions.zh-CN.md)
 
-> Status: Current · 2026-08-30
-> Implementation: the official Better Auth 1.7.2 Stripe plugin + Stripe Node 22.6.0 + Hosted Checkout/Portal.
+> Status: Current · 2026-12-12
+> Implementation: the official Better Auth 1.7.30 Stripe plugin + Stripe Node 23.1.0 + Hosted Checkout/Portal.
 
 ## 1. Authority boundaries
+
+This guide covers the Stripe path. The shared `accessSource` also supports `apple`, `admin` and `free`. A verified, unexpired production Apple entitlement grants Pro. When both channels are active Stripe takes precedence, and administrator access is independent. Apple does not grant Stripe credits. See [report reconciliation](./admin-implementation.zh-CN.md) (Chinese).
 
 Stripe is the external authority for payments and the subscription lifecycle; the Better Auth plugin verifies Stripe webhooks and syncs the state into
 PostgreSQL. The app only reads this owner-scoped projection to decide entitlements; it does not query Stripe synchronously on every request, and it does not grant access just because the browser
@@ -69,6 +71,8 @@ Subscribe to at least:
 - `customer.subscription.deleted`
 - `invoice.paid`
 
+For production revenue reporting, add the [charge, refund and dispute events](./admin-implementation.zh-CN.md#stripe) (Chinese). The local CLI forwards only the lifecycle events listed above.
+
 Save the endpoint's own signing secret as `STRIPE_WEBHOOK_SECRET`. It is not an API key, and the test and production endpoints
 each have their own secret. Signature verification and event handling are done by the official Better Auth plugin; no second webhook handler is written.
 
@@ -105,9 +109,7 @@ page, and do not mistake an automated browser being challenged for an app failur
 
 ### Secret key
 
-Prefer a restricted key; in the current Stripe Dashboard the minimum permissions are Customers write, Products read, Prices read,
-Subscriptions write, Checkout Sessions write, Customer Portal write. Webhook signatures are verified locally, so the runtime key does not get
-Webhook Endpoints permission. If the platform has a stable egress IP, add an IP allowlist as well. Rotate regularly and review the Stripe API logs.
+Use a restricted key with the permissions needed for customers, products, prices, subscriptions, Checkout and Portal. For reports, verify read access to the current account, balance transactions, charges, refunds, disputes, invoice payments and invoice lines. Incomplete reconciliation must remain visible. Verify webhooks with a separate signing secret.
 
 ## 3. Server environment variables
 
@@ -148,10 +150,7 @@ or grants permissions itself.
 Customer ID, Subscription ID, resourceId or internal metadata. If reading the status fails, Pricing disables Checkout
 to avoid creating duplicate subscriptions.
 
-The AG-UI Runtime reads the same subscription projection on the server and maps the signed-in user to the Free or Pro allowance; the custom
-assistant thread endpoints are open to all signed-in users. The entitlement source is decided in the order `admin → subscription → free`: admins get
-the Pro allowance without creating a Stripe subscription; subscribers must be granted access by the webhook projection's `grantsAccess=true`;
-all other users use the Free allowance. By default Free allows at most 5 runs/5 minutes and 5 runs/UTC day, and Pro allows at most 10 runs/5
+The assistant and Web client use the server's entitlement decision. Precedence is `admin → subscription → apple → free`. The first three sources use Pro limits. By default Free allows at most 5 runs/5 minutes and 5 runs/UTC day, and Pro allows at most 10 runs/5
 minutes and 100 runs/UTC day. Only agent runs started by the user reserve allowance, and failed or cancelled runs release their reservation.
 Counts are written to the existing PostgreSQL `usage_buckets`, keyed by an irreversible user hash, consistent across instances, and not dependent on in-process counters.
 
@@ -159,47 +158,19 @@ Allowances are maintained in Admin → Settings (`/admin/config`). Every new run
 database config, while a run in progress keeps using its original allowance snapshot; changing an allowance does not clear existing usage. Before the first save, the four
 `ASSISTANT_*_RUN_LIMIT_*` environment variables are still honored, with defaults from the shared contract. After the first actual save, all allowances are owned by the database.
 
-The config snapshot and its audit of editor, time, version, and before/after values use the new migration `0013_operational_settings.sql`;
-usage counts keep reusing `usage_buckets`. For defaults, concurrent saves, and release steps see [Configuration and Admin Settings](./configuration.md).
+Settings and their audit trail use `runtime_settings` and `runtime_settings_audit`.
+Usage counts keep reusing `usage_buckets`. For defaults, concurrent saves, and release steps see [Configuration and Admin Settings](./configuration.md).
 
 Better Auth's production default rate limit stays enabled; creating Checkout and Portal sessions is additionally limited to 10 per source per
 minute. `/subscription/upgrade` also has a server-side before hook: as long as a non-terminal subscription exists locally, a new Checkout is rejected,
-and admins are rejected for new Checkouts too, so duplicate subscriptions or pointless payments cannot be created by bypassing the frontend. An existing real subscription can still be cancelled in Portal,
+as are new Checkouts for administrators or users with an active Apple entitlement, so duplicate subscriptions or pointless payments cannot be created by bypassing the frontend. An existing real subscription can still be cancelled in Portal,
 and an admin's product access does not end with that subscription. Dokploy currently runs a single long-lived API instance, so the official default in-memory counter is kept; before scaling
 out horizontally, it must be switched to Better Auth's PostgreSQL or shared secondary storage. Webhooks are not subject to this custom rate limit, so that Stripe's legitimate
 retries are not blocked.
 
-## 5. Database changes and release
+## 5. Fresh installation
 
-The admin access source reuses Better Auth's existing `role` / `ADMIN_USER_IDS` and the runtime projection and adds no tables or fields, so this policy
-by itself needs neither `db:push` nor a new migration. The migration notes below apply only to a first-time install of the existing Stripe integration.
-
-This release must use:
-
-```sh
-bun run db:migrate
-```
-
-Do not use `bun db:push`: shared/production databases need versioned, reviewable, repeatable SQL migrations.
-
-Migration `0009_better_auth_stripe.sql` does all of the following:
-
-- the `account.issuer` backfill and the `(issuer, accountId)` unique index required by Better Auth 1.7;
-- `user.stripe_customer_id`;
-- the official Better Auth Stripe `subscription` table and its query indexes.
-
-Migration `0011_stripe_live_cutover.sql` handles only the one-time leftover placeholders from Sandbox → Live: it terminates `incomplete` rows that never received a
-Stripe Subscription ID/period status and whose Customer ID exactly matches the owner, then clears
-that owner's Sandbox Customer ID. Any real subscription, cross-user row, or row with ambiguous meaning is left unchanged.
-
-Before going live, back up `user`/`account`, pause sign-in writes during a maintenance window, and first take an inventory:
-
-```sql
-SELECT provider_id, count(*) FROM account GROUP BY provider_id ORDER BY provider_id;
-```
-
-The migration only accepts credential, Google, GitHub and Apple, the providers this deployment actually enables. If any other provider exists the migration aborts; you must first
-create an explicit mapping based on the trusted provider issuer and check for collisions, and users must not be merged by email.
+Run `bun run db:migrate` against an empty, dedicated database. The baseline covers Better Auth, Stripe subscriptions, point packs, settings and audits. The [reporting migration](../packages/db/src/migrations/0002_admin_reporting.sql) adds registration facts, report batches, payment entries, cleanup tasks and pack payment confirmations. A second run must create no duplicates. Use separate databases and credentials for each environment.
 
 ## 6. Sandbox regression and Live acceptance
 
@@ -213,12 +184,4 @@ Every time billing logic changes, first complete the following in Stripe Sandbox
 6. Replaying webhooks creates no duplicate records; a bad signature returns a failure; API logs show no keys, signatures or Customer IDs;
 7. `bun test`, `bun run check-types`, `bun run build`, migration on an empty database, and migration idempotency all pass.
 
-The Live baseline was verified on 2026-08-30: production `/readyz` reports `billing.configured=true` and
-`billing.livemode=true`; the yearly entry point creates a Live `subscription` Checkout for USD 200/year; the acceptance
-session was left unpaid and granted no entitlement. The production smoke test always requires configured + Live, to prevent a deployment from regressing to Sandbox.
-
-The Live `Northwind Pro` Product currently has Stripe tax code `txcd_10701400` (Website Information
-Services — Business Use). A product tax code is only a tax classification and does not mean automatic Stripe Tax is enabled.
-Stripe Tax, promotion codes, trials, seats, cancelling subscriptions when a user is deleted, and self-built dunning emails are still not turned on. Once the tax
-registration locations and obligations are confirmed, review it separately following [Stripe Tax for Checkout](https://docs.stripe.com/tax/checkout);
-do not let technical defaults stand in for a tax decision.
+When enabling Live, verify `/readyz`, prices, signed events and the first complete sales day with the integrating project's account. Exclude Sandbox, unpaid Checkout sessions and administrative grants from sales. Check period-end stops against the [deletion receipt](./account-deletion.md). Review [Stripe Tax for Checkout](https://docs.stripe.com/tax/checkout) separately for the project.

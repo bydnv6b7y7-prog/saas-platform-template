@@ -60,6 +60,7 @@ function testPayments() {
   let createdOrders = 0;
   let refundPosts = 0;
   let grants = 0;
+  let confirmations = 0;
   let refunds = [] as (typeof remoteRefund)[];
   let disputes: Record<string, unknown>[] = [];
   let failListing = false;
@@ -77,6 +78,7 @@ function testPayments() {
       return order;
     },
     bindCheckout: async () => {},
+    confirmPayment: async () => { confirmations++; },
     fulfill: async () => {
       if (!order.paid) grants++;
       order.paid = true;
@@ -181,6 +183,7 @@ function testPayments() {
       failListing = true;
     },
     grants: () => grants,
+    confirmations: () => confirmations,
     refundPosts: () => refundPosts,
     createdOrders: () => createdOrders,
     setAccount: (value: string) => {
@@ -196,6 +199,15 @@ function testPayments() {
 }
 
 describe("prepaid Stripe payment boundary", () => {
+  test("remembers a verified payment before a failed adjustment read, without granting points", async () => {
+    const f = testPayments();
+    f.receipt.payment_status = "paid";
+    f.failListing();
+    expect((await f.notify("checkout.session.completed", f.receipt)).status).toBe(503);
+    expect(f.confirmations()).toBe(1);
+    expect(f.grants()).toBe(0);
+  });
+
   test("an undisputed Charge proves a paid order on keys without dispute-list access", async () => {
     const f = testPayments();
     f.receipt.payment_status = "paid";

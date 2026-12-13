@@ -78,6 +78,7 @@ function PricingPage() {
   const catalog = useQuery(billingCatalogQueryOptions());
   const billingStatus = useQuery(billingStatusQueryOptions(userId));
   const currentSubscription = billingStatus.data?.subscription ?? null;
+  const hasAppleAccess = billingStatus.data?.apple?.active;
   const hasAdminAccess = billingStatus.data?.accessSource === "admin";
   const currentInterval = currentSubscription?.interval ?? null;
   const selectedInterval = search.interval ?? currentInterval ?? "year";
@@ -102,7 +103,7 @@ function PricingPage() {
     sessionPending ||
     planStatusPending ||
     (Boolean(userId) && billingStatus.isError) ||
-    (!currentSubscription &&
+    (!hasAppleAccess && !currentSubscription &&
       (!configuredCatalog || billingStatus.data?.configured === false));
 
   const handlePlanAction = async () => {
@@ -118,7 +119,7 @@ function PricingPage() {
       toast.error("Confirm your subscription status before starting checkout");
       return;
     }
-    if (currentSubscription) {
+    if (currentSubscription || hasAppleAccess) {
       await navigate({ to: "/account/billing" });
       return;
     }
@@ -174,7 +175,7 @@ function PricingPage() {
       </section>
 
       {userId && billingStatus.isError ? (
-        <Card className="mx-auto mt-8 max-w-3xl flex-row items-center justify-between gap-4 p-4">
+        <Card className="mx-auto mt-8 max-w-3xl flex-col items-start justify-between gap-4 p-4 sm:flex-row sm:items-center">
           <div>
             <p className="text-sm font-medium">Your subscription status could not be checked.</p>
             <p className="mt-1 text-sm text-muted-foreground">
@@ -195,7 +196,7 @@ function PricingPage() {
       ) : (
         <>
           {catalog.isError ? (
-            <Card className="mx-auto mt-8 max-w-3xl flex-row items-center justify-between gap-4 p-4">
+            <Card className="mx-auto mt-8 max-w-3xl flex-col items-start justify-between gap-4 p-4 sm:flex-row sm:items-center">
               <div>
                 <p className="font-medium">Pro pricing could not be loaded.</p>
                 <p className="text-sm text-muted-foreground">
@@ -234,10 +235,10 @@ function PricingPage() {
 
             <Card className="justify-between border-brand/30 p-6 ring-2 ring-brand/65 sm:p-8 md:min-h-[30rem]">
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Sparkles className="size-4 text-brand" aria-hidden="true" />
                   <p className="text-sm font-medium">{brandName} Pro</p>
-                  {hasAdminAccess ? (
+                  {hasAppleAccess ? <span className="text-xs font-medium text-brand">App Store access</span> : hasAdminAccess ? (
                     <span className="rounded-full bg-brand/10 px-2 py-0.5 text-xs font-medium text-brand">
                       Admin access
                     </span>
@@ -267,7 +268,7 @@ function PricingPage() {
                         }
                         void navigate({ search: { interval }, replace: true });
                       }}
-                      className="min-h-10 rounded-lg px-3 text-sm font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm"
+                      className="flex min-h-10 flex-wrap items-center justify-center gap-x-1 rounded-lg px-2 py-1.5 text-sm font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm sm:px-3"
                     >
                       {paidPlans[interval].label}
                       {currentInterval === interval ? (
@@ -324,7 +325,7 @@ function PricingPage() {
                       ? "Opening Stripe…"
                       : sessionPending || planStatusPending
                         ? "Checking plan…"
-                        : currentSubscription
+                        : currentSubscription || hasAppleAccess
                           ? "Manage billing"
                           : "Start Pro"}
                     <ArrowRight aria-hidden="true" />

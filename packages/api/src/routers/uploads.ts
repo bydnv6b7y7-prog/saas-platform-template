@@ -7,9 +7,9 @@ import { protectedProcedure, router } from "../index";
 import { UploadRefused, userObjects, type Plan, type UserStoragePurpose } from "../user-objects";
 
 /** Administrators and paying subscribers get the Pro quota; everyone else Free. */
-async function planOf(user: { id: string; role?: string | null }): Promise<Plan> {
+export async function resolveUserStoragePlan(user: { id: string; role?: string | null }): Promise<Plan> {
   if (adminAccess.allows(user)) return "pro";
-  return (await getUserBillingStatus(user.id)).subscription?.grantsAccess ? "pro" : "free";
+  return (await getUserBillingStatus(user.id)).accessSource !== "free" ? "pro" : "free";
 }
 
 const id = z.object({ id: z.uuid() });
@@ -22,13 +22,13 @@ const id = z.object({ id: z.uuid() });
 export function createUploadRouter(purpose: UserStoragePurpose, store = userObjects) {
   return router({
     usage: protectedProcedure.query(async ({ ctx }) =>
-      store.usage(ctx.session.user.id, purpose, await planOf(ctx.session.user))),
+      store.usage(ctx.session.user.id, purpose, await resolveUserStoragePlan(ctx.session.user))),
     reserve: protectedProcedure.input(z.strictObject({
       contentType: z.string().max(100),
       byteLength: z.number().int().positive(),
     })).mutation(async ({ ctx, input }) => {
       try {
-        return await store.reserve({ userId: ctx.session.user.id, plan: await planOf(ctx.session.user), purpose, ...input });
+        return await store.reserve({ userId: ctx.session.user.id, plan: await resolveUserStoragePlan(ctx.session.user), purpose, ...input });
       } catch (error) {
         if (!(error instanceof UploadRefused)) throw error;
         throw new TRPCError({

@@ -3,6 +3,7 @@ import {
   type CopilotChatInputProps,
 } from "@copilotkit/react-core/v2";
 
+import { AttachmentChatInput } from "./attachment-composer";
 import { useAssistantControl } from "./context";
 import { assistantInputLimit } from "@/lib/assistant-usage";
 
@@ -10,11 +11,12 @@ export const AssistantInput = Object.assign(
   function AssistantInput(props: CopilotChatInputProps) {
     const { usage } = useAssistantControl();
     const exhausted = assistantInputLimit(usage);
-    const blocked = exhausted && !props.isRunning;
+    const blocked = Boolean(exhausted) && !props.isRunning;
 
     return (
-      <CopilotChatInput
+      <AttachmentChatInput
         {...props}
+        onAddFile={blocked ? undefined : props.onAddFile}
         onSubmitMessage={blocked ? undefined : props.onSubmitMessage}
         sendButton={blocked ? { disabled: true } : props.sendButton}
         textArea={

@@ -3,22 +3,16 @@ import { Button } from "@northwind/ui/components/button";
 import { Card } from "@northwind/ui/components/card";
 import { Skeleton } from "@northwind/ui/components/skeleton";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { Image as ImageIcon } from "lucide-react";
-import { z } from "zod";
+import { feedbackSearch } from "@/lib/admin-pages";
 
-import { AdminNav } from "@/components/admin/admin-nav";
 import { formatUtcDateTime } from "@/lib/format";
 import { useTRPC } from "@/utils/trpc";
 
 /** Feedback from the iOS app (docs/app-feedback-rating.md); `?id=` is the link in the notification email. */
-const searchSchema = z.object({
-  id: z.uuid().optional(),
-  status: z.enum(["new", "done", "all"]).optional(),
-});
-
 export const Route = createFileRoute("/admin/feedback")({
-  validateSearch: searchSchema,
+  validateSearch: feedbackSearch,
   component: AdminFeedbackPage,
 });
 
@@ -40,11 +34,9 @@ function AdminFeedbackPage() {
   const items = list.data?.pages.flatMap((page) => page.items) ?? [];
 
   return (
-    <div className="page-shell max-w-5xl">
-      <AdminNav />
+    <div className="min-w-0">
       <header className="mb-6">
-        <p className="text-sm font-medium text-brand">Administration</p>
-        <h1 className="mt-1 text-3xl font-semibold tracking-[-0.04em] sm:text-5xl">Feedback</h1>
+          <h1 className="mt-1 text-3xl font-semibold tracking-[-0.04em] sm:text-3xl">Feedback</h1>
         <p className="mt-3 max-w-2xl text-base leading-7 text-muted-foreground">From the iOS app. Mark each one done once it is handled.</p>
       </header>
 
@@ -109,11 +101,15 @@ function AdminFeedbackPage() {
 function FeedbackDetail({ id }: { id: string }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  const { access } = Route.useRouteContext();
+  const { status = "new" } = Route.useSearch();
   const detail = useQuery(trpc.appFeedback.detail.queryOptions({ id }));
   const setStatus = useMutation(trpc.appFeedback.setStatus.mutationOptions({
     onSuccess: () => {
       void queryClient.invalidateQueries(trpc.appFeedback.detail.queryFilter({ id }));
       void queryClient.invalidateQueries(trpc.appFeedback.list.pathFilter());
+      void queryClient.invalidateQueries(trpc.auditLog.pathFilter());
+      void queryClient.invalidateQueries(trpc.adminReports.operations.pathFilter());
     },
   }));
 
@@ -139,11 +135,13 @@ function FeedbackDetail({ id }: { id: string }) {
             {feedback.handledAt ? ` · Done ${formatUtcDateTime(feedback.handledAt)}` : ""}
           </p>
         </div>
-        <Button type="button" variant={feedback.status === "done" ? "outline" : "default"} disabled={setStatus.isPending}
+        {access.handleFeedback && <Button type="button" variant={feedback.status === "done" ? "outline" : "default"} disabled={setStatus.isPending}
           onClick={() => setStatus.mutate({ id, status: feedback.status === "done" ? "new" : "done" })}>
           {feedback.status === "done" ? "Mark as new" : "Mark as done"}
-        </Button>
+        </Button>}
       </div>
+      {access.audit && <Link className="w-fit text-sm underline underline-offset-4" to="/admin/audit"
+        search={{ resource: "feedback", id, status }}>View feedback history</Link>}
       {setStatus.isError ? <p role="alert" className="text-sm text-destructive">Could not update. Try again.</p> : null}
       <p className="whitespace-pre-wrap text-sm leading-6">{feedback.message}</p>
       {feedback.contact ? <p className="text-sm"><span className="text-muted-foreground">Contact · </span><span className="break-all">{feedback.contact}</span></p> : null}

@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  ASSISTANT_ATTACHMENT_PATH_PREFIX,
   ASSISTANT_PAGE_TOOL_NAMES,
   CREATE_NOTE_TOOL,
   createNoteInputSchema,
   createNoteResultSchema,
+  extractAssistantAttachmentId,
   listNotesResultSchema,
   toListNotesResult,
 } from "./assistant-contracts";
@@ -31,5 +33,21 @@ describe("assistant tool contracts", () => {
     expect(createNoteInputSchema.safeParse({ title: "", body: "" }).success).toBe(false);
     expect(createNoteResultSchema.parse({ ok: false, code: "declined" })).toEqual({ ok: false, code: "declined" });
     expect(createNoteResultSchema.safeParse({ ok: true }).success).toBe(false);
+  });
+
+  test("extracts assistant attachment IDs only from relative paths or explicitly allowed origins", () => {
+    const id = "550E8400-E29B-41D4-A716-446655440000";
+    const lower = id.toLowerCase();
+    const allowed = ["https://api.example.test"];
+
+    expect(extractAssistantAttachmentId(`${ASSISTANT_ATTACHMENT_PATH_PREFIX}/${id}`, allowed)).toBe(lower);
+    expect(extractAssistantAttachmentId(`https://api.example.test${ASSISTANT_ATTACHMENT_PATH_PREFIX}/${id}?v=1`, allowed)).toBe(lower);
+
+    expect(extractAssistantAttachmentId(`https://evil.example.test${ASSISTANT_ATTACHMENT_PATH_PREFIX}/${id}`, allowed)).toBeNull();
+    expect(extractAssistantAttachmentId(`//api.example.test${ASSISTANT_ATTACHMENT_PATH_PREFIX}/${id}`, allowed)).toBeNull();
+    expect(extractAssistantAttachmentId(`${ASSISTANT_ATTACHMENT_PATH_PREFIX}/${id}/extra`, allowed)).toBeNull();
+    expect(extractAssistantAttachmentId(`${ASSISTANT_ATTACHMENT_PATH_PREFIX}/not-a-uuid`, allowed)).toBeNull();
+    expect(extractAssistantAttachmentId("data:image/png;base64,iVBORw0KGgo=", allowed)).toBeNull();
+    expect(extractAssistantAttachmentId(`/api/notes/${id}`, allowed)).toBeNull();
   });
 });

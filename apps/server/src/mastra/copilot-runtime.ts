@@ -17,13 +17,14 @@ import {
 import { checkSubscriptionRun } from "../billing/subscription-assistant";
 import { captureRequestError } from "../logging";
 import { agUiAgentRunner } from "./agent-runner";
+import { validateRunAttachments } from "./attachment-refs";
 import { ASSISTANT_AGENT_ID } from "@northwind/product/assistant-contracts";
 
 import { COPILOT_RUNTIME_PATH } from "./constants";
 import { mastra } from "./index";
 import { getCopilotModelStatus } from "./model";
 import { createUserRequestContext, subscriptionAssistantContext } from "./request-context";
-import { redactMastraRunErrors } from "./run-lifecycle";
+import { redactMastraRunErrors, withTypedStreamErrors } from "./run-lifecycle";
 import {
   assistantRunQuotaContext,
   copilotUserContext,
@@ -58,11 +59,11 @@ async function resolvePrincipal(
   request: Request,
 ): Promise<AssistantPrincipal | null> {
   const session = await auth.api.getSession({ headers: request.headers });
-  return session?.user ?? null;
+  return session?.session.impersonatedBy ? null : session?.user ?? null;
 }
 
 function fail(
-  status: 401 | 429 | 503,
+  status: 400 | 401 | 429 | 503,
   code: string,
   message: string,
   details?: Record<string, unknown>,
@@ -72,14 +73,14 @@ function fail(
 
 function agentsForRequest() {
   const userId = copilotUserContext.getStore();
-  if (!userId) throw fail(401, "unauthorized", "Sign in to use the App Store assistant.");
+  if (!userId) throw fail(401, "unauthorized", `Sign in to use the ${BRAND_NAME} assistant.`);
 
   const requestContext = createUserRequestContext(userId);
 
   const modelStatus = getCopilotModelStatus();
 
   const agent = new MastraAgent({
-    agent: mastra.getAgent(ASSISTANT_AGENT_ID),
+    agent: withTypedStreamErrors(mastra.getAgent(ASSISTANT_AGENT_ID)),
     agentId: ASSISTANT_AGENT_ID,
     resourceId: userId,
     // The browser supplies page context. The server owns the assistant's instructions.
@@ -174,7 +175,7 @@ export function createCopilotRuntimeApp(
       return fail(503, "auth_unavailable", "Assistant access could not be verified.");
     }
     if (!principal) {
-      return fail(401, "unauthorized", "Sign in to use the App Store assistant.");
+      return fail(401, "unauthorized", `Sign in to use the ${BRAND_NAME} assistant.`);
     }
     const userId = principal.id;
 
@@ -194,6 +195,18 @@ export function createCopilotRuntimeApp(
     c.set("assistantUserId", userId);
     c.set("assistantAccess", assistantAccess);
     return copilotUserContext.run(userId, next);
+  });
+  app.use(`${COPILOT_RUNTIME_PATH}/agent/:agentId/run`, async (c, next) => {
+    const parsed = RunAgentInputSchema.safeParse(
+      await c.req.raw.clone().json().catch(() => null),
+    );
+    if (parsed.success) {
+      const attachmentError = validateRunAttachments(parsed.data.messages);
+      if (attachmentError) {
+        return fail(attachmentError.status, attachmentError.code, attachmentError.message);
+      }
+    }
+    return next();
   });
   app.use(`${COPILOT_RUNTIME_PATH}/agent/:agentId/run`, async (c, next) => {
     let meter: Awaited<ReturnType<typeof checkSubscriptionRun>>;

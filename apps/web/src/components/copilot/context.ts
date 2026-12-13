@@ -29,6 +29,7 @@ export type AssistantControlValue = {
   activeThreadId: string;
   pageContext: AssistantPageContext;
   phase: AssistantRunPhase;
+  activeTools: Readonly<Record<string, string>>;
   isRunning: boolean;
   historyOpen: boolean;
   usage: AssistantUsageStatus;

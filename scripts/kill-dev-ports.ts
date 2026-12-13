@@ -1,12 +1,57 @@
-export {};
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import dotenv from "dotenv";
 
 const root = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
-const DEV_PORTS = [Number(process.env.PORT) || 3000, 3001] as const;
+
+function parseEnvFile(relPath: string): Record<string, string> {
+  const fullPath = resolve(root, relPath);
+  return existsSync(fullPath) ? dotenv.parse(readFileSync(fullPath, "utf8")) : {};
+}
+
+function validPort(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : null;
+}
+
+function portFromUrl(raw: string | undefined): number | null {
+  if (!raw) return null;
+  try {
+    return validPort(new URL(raw).port);
+  } catch {
+    return null;
+  }
+}
+
+const serverEnv = parseEnvFile("apps/server/.env");
+const webEnv = parseEnvFile("apps/web/.env");
+
+const DEV_PORTS = Array.from(
+  new Set(
+    [
+      validPort(process.env.PORT),
+      validPort(serverEnv.PORT),
+      portFromUrl(webEnv.VITE_WEB_URL),
+      3000,
+      3001,
+    ].filter((port): port is number => port !== null),
+  ),
+);
 
 /** Only this checkout's own dev servers: a listener whose working directory is outside it is left alone. */
 function cwdOf(pid: number): string | null {
-  const result = Bun.spawnSync(["lsof", "-a", "-p", String(pid), "-d", "cwd", "-Fn"], { stdout: "pipe", stderr: "pipe" });
-  return result.stdout.toString().split("\n").find((line) => line.startsWith("n"))?.slice(1) ?? null;
+  const result = Bun.spawnSync(["lsof", "-a", "-p", String(pid), "-d", "cwd", "-Fn"], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  return (
+    result.stdout
+      .toString()
+      .split("\n")
+      .find((line) => line.startsWith("n"))
+      ?.slice(1) ?? null
+  );
 }
 const skipped: string[] = [];
 
@@ -39,9 +84,15 @@ for (const port of DEV_PORTS) {
   }
 }
 
-if (skipped.length) console.log(`Left alone, not started from this checkout: ${skipped.join("; ")}. Set PORT to use another API port.`);
+if (skipped.length) {
+  console.log(
+    `Left alone, not started from this checkout: ${skipped.join("; ")}. Set PORT to use another API port.`,
+  );
+}
 if (pids.size === 0) {
-  console.log(`No development server from this checkout is listening on ${DEV_PORTS.join(" or ")}.`);
+  console.log(
+    `No development server from this checkout is listening on ${DEV_PORTS.join(" or ")}.`,
+  );
   process.exit(0);
 }
 

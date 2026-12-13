@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { OPERATIONAL_SETTINGS_DEFAULTS, operationalSettingsSchema } from "@northwind/env/operational-settings";
 import { renderToStaticMarkup } from "react-dom/server";
+import { z } from "zod";
 
 import type { OperationalSettings } from "@northwind/env/operational-settings";
 
@@ -184,5 +185,71 @@ describe("settings form semantics", () => {
     expect(markup).toContain("Load latest saved values");
     expect(markup).toContain("Your edits are preserved");
     expect(markup.match(/<button[^>]*type="submit"[^>]*>/)?.[0]).toContain('disabled=""');
+  });
+
+  it("supports boolean, enum, and string controls plus an optional change reason", () => {
+    const richSchema = z.strictObject({
+      maintenanceMode: z.boolean(),
+      rolloutTier: z.enum(["stable", "canary"]),
+      bannerText: z.string().trim().min(1).max(80),
+      maxItems: z.number().int().min(1).max(100),
+    });
+    type RichSettings = z.infer<typeof richSchema>;
+    const baseline = {
+      revision: 1,
+      values: {
+        maintenanceMode: false,
+        rolloutTier: "stable" as const,
+        bannerText: "All systems operational",
+        maxItems: 20,
+      },
+    };
+    const state = settingsFormReducer<RichSettings>(
+      createOperationalSettingsForm<RichSettings>(baseline),
+      { type: "edit", key: "maintenanceMode", value: "true" },
+    );
+    expect(hasOperationalSettingsChanges(state)).toBe(true);
+    expect(validateSettingsDraft(richSchema, state.draft).values).toEqual({
+      ...baseline.values,
+      maintenanceMode: true,
+    });
+    const markup = renderToStaticMarkup(
+      <SettingsForm
+        label="Platform controls"
+        schema={richSchema}
+        sections={[
+          {
+            title: "Controls",
+            description: "Mixed types",
+            fields: [
+              { key: "maintenanceMode", label: "Maintenance mode", kind: "boolean" },
+              {
+                key: "rolloutTier",
+                label: "Rollout tier",
+                kind: "enum",
+                options: [
+                  { value: "stable", label: "Stable" },
+                  { value: "canary", label: "Canary" },
+                ],
+              },
+              { key: "bannerText", label: "Banner text", kind: "string" },
+              { key: "maxItems", label: "Max items", kind: "number" },
+            ],
+          },
+        ]}
+        state={state}
+        pending={false}
+        reloading={false}
+        reason="Planned maintenance"
+        onReasonChange={() => {}}
+        onEdit={() => {}}
+        onSubmit={() => {}}
+        onDefaults={() => {}}
+        onReload={() => {}}
+      />,
+    );
+    expect(markup).toContain('role="switch"');
+    expect(markup).toContain("<select");
+    expect(markup).toContain("Planned maintenance");
   });
 });

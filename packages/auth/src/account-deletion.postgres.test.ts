@@ -1,19 +1,22 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { SQL } from "bun";
+import { applyAllMigrations, connectTestDatabase } from "@northwind/db/testing";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { eq } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/bun-sql";
-import { migrate } from "drizzle-orm/bun-sql/migrator";
+
 import * as authSchema from "@northwind/db/schema/auth";
 import { usageBuckets } from "@northwind/db/schema/usage";
 import { iapAccount, iapSubscription } from "@northwind/db/schema/iap";
 
 import {
   createAccountDeletion,
+  registerAccountDeletionHooks,
   usageSubjectHash,
-  type AccountDeletionDatabase,
 } from "./account-deletion";
+import { cleanupReview } from "@northwind/db/schema/admin-reporting";
+import { reviewCleanup } from "./cleanup-review";
+import { reconcileDeletedCheckout } from "./stripe-deletion";
+import type Stripe from "stripe";
 import { createAdminAccess } from "./admin";
 import { createEmailVerificationOptions } from "./email-verification";
 import type { EmailMessage, SendEmail } from "./email";
@@ -35,8 +38,7 @@ if (url) {
   "account deletion / real PostgreSQL migrations",
   () => {
     if (!url) return;
-    const connection = new SQL(url);
-    const database = drizzle(connection);
+    const { pool, db: database } = connectTestDatabase(url);
     const suffix = crypto.randomUUID();
     const password = "PostgresFixturePassword123!";
     const baseURL = "http://localhost:4299";
@@ -65,10 +67,9 @@ if (url) {
       secret,
       deletePostHogPerson: async (distinctId) => {
         postHogDeletions.push(distinctId);
+        return "queued";
       },
-      // bun-sql and node-postgres drizzle instances only differ in generic
-      // query-result typing; the runtime shape is identical.
-      db: database as unknown as AccountDeletionDatabase,
+      db: database,
     });
 
     const verification = createEmailVerificationOptions(async () => {});
@@ -160,6 +161,7 @@ if (url) {
     };
 
     const emails = {
+      checkout: `checkout-${suffix}@example.invalid`,
       operator: `operator-${suffix}@example.invalid`,
       selfService: `self-${suffix}@example.invalid`,
       stripeFailure: `stripe-fail-${suffix}@example.invalid`,
@@ -168,10 +170,7 @@ if (url) {
     const iapBundleId = `com.example.${suffix}`;
 
     beforeAll(async () => {
-      await migrate(database, {
-        migrationsFolder: new URL("../../db/src/migrations", import.meta.url)
-          .pathname,
-      });
+      await applyAllMigrations(pool);
     });
 
     afterAll(async () => {
@@ -189,8 +188,41 @@ if (url) {
           .delete(authSchema.user)
           .where(eq(authSchema.user.email, emails.operator));
       } finally {
-        await connection.close();
+        await pool.end();
       }
+    });
+
+    test("only verified, absent PostHog profiles close tasks and unresolved identifiers expire", async () => {
+      const now = new Date();
+      const ago = (days: number) => new Date(now.getTime() - days * 86_400_000);
+      const uuid = crypto.randomUUID();
+      const payload = { service: "posthog", state: "queued", project: "42", personUuid: uuid,
+        createdAt: ago(2), reference: "erased-id" } as const;
+      const [queued, mismatch, fresh, old] = await database.insert(cleanupReview).values([
+        payload, { ...payload, project: "41" }, { ...payload, createdAt: now }, { ...payload, createdAt: ago(31) },
+      ]).returning();
+      const deps = {
+        posthog: { configured: true, host: "https://example.invalid", projectId: "42", personalApiKey: "test-only" },
+        stripe: null, live: null,
+        request: async (url: string, init: RequestInit) => {
+          expect(init.method).toBe("GET");
+          expect(url).toContain("/environments/42/persons/");
+          return Response.json({ results: url.includes("deletion_status") ? [{
+            person_uuid: uuid, status: "completed", created_at: ago(2).toISOString(),
+            delete_verified_at: ago(1).toISOString(),
+          }] : [] });
+        },
+      } as const;
+      expect(await reviewCleanup(database, deps, now)).toEqual({ verified: 1, expired: 1, failed: 0, pending: 2 });
+      const state = async (id: string) => (await database.select().from(cleanupReview).where(eq(cleanupReview.id, id)))[0];
+      expect(await state(queued!.id)).toMatchObject({ state: "verified", reference: "", project: null, personUuid: null });
+      expect(await state(old!.id)).toMatchObject({ state: "expired", reference: "", project: null, personUuid: null });
+      expect((await state(mismatch!.id))?.state).toBe("queued");
+      expect((await state(fresh!.id))?.state).toBe("queued");
+      expect((await reviewCleanup(database, deps, now)).verified).toBe(0);
+      await reviewCleanup(database, deps, new Date(now.getTime() + 31 * 86_400_000));
+      expect(await state(queued!.id)).toBeUndefined();
+      for (const task of [mismatch, fresh, old]) await database.delete(cleanupReview).where(eq(cleanupReview.id, task!.id));
     });
 
     test("self-service deletion validates the typed email then removes the account end to end", async () => {
@@ -221,9 +253,7 @@ if (url) {
         email: emails.selfService,
       }, cookie);
       expect(deleted.status).toBe(200);
-      expect(await (deleted.json() as Promise<{ success: boolean }>)).toEqual({
-        success: true,
-      });
+      expect(await deleted.json()).toEqual({ success: true, scheduled: 1, unconfirmed: 0 });
       // The session cookie is cleared server-side.
       expect(
         deleted.headers
@@ -299,6 +329,9 @@ if (url) {
         email: emails.stripeFailure,
       }, cookie);
       expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ success: true, scheduled: 0, unconfirmed: 1 });
+      expect(sentEmails.at(-1)?.text).toContain("could not be confirmed");
+      expect((await pool.query("SELECT state FROM cleanup_review WHERE reference=$1", [`sub_fail_${suffix}`])).rows).toEqual([{ state: "failed" }]);
       expect(
         await database
           .select()
@@ -316,6 +349,80 @@ if (url) {
             ),
           ),
       ).toHaveLength(1);
+    });
+
+    test("a delayed signed Checkout reconciles only an explicit deletion task and matching provider ownership", async () => {
+      const target = await signUpVerified(emails.checkout);
+      const local = crypto.randomUUID();
+      const customer = "cus_" + suffix;
+      await database.insert(authSchema.subscription).values({
+        id: local, referenceId: target.id, plan: "pro", stripeCustomerId: customer, status: "incomplete",
+      });
+      const metadata = { referenceId: target.id, userId: target.id, subscriptionId: local };
+      const remote = "sub_pending_" + suffix;
+      const event = { livemode: true, type: "checkout.session.completed",
+        data: { object: { object: "checkout.session", subscription: remote, metadata } } } as unknown as Stripe.Event;
+      let providerCustomer = "cus_mismatch";
+      let attempts = 0;
+      const keys = new Set<string>();
+      let unavailable = false;
+      const api = { subscriptions: {
+        retrieve: async (id: string) => {
+          if (unavailable) throw new Error("offline");
+          return { id, livemode: true, status: "active", customer: providerCustomer, metadata };
+        },
+        update: async (id: string, _params: unknown, options: { idempotencyKey: string }) => {
+          attempts++;
+          keys.add(options.idempotencyKey);
+          return { id, livemode: true, customer: providerCustomer, cancel_at_period_end: true };
+        },
+      } } as unknown as Stripe;
+      await reconcileDeletedCheckout(database, api, true, event);
+      expect(attempts).toBe(0);
+      const facts = await deletion.deleteUserAccount(target.id);
+      expect(facts.stripeCancelFailures).toHaveLength(1);
+      expect(facts.stripeCancelled).toHaveLength(0);
+      await reconcileDeletedCheckout(database, api, true, event);
+      expect(attempts).toBe(0);
+      providerCustomer = customer;
+      await reconcileDeletedCheckout(database, api, false, event);
+      expect(attempts).toBe(0);
+      await reconcileDeletedCheckout(database, api, true, event);
+      await reconcileDeletedCheckout(database, api, true, event);
+      expect(attempts).toBe(1);
+      expect((await pool.query("SELECT 1 FROM cleanup_review WHERE reference = $1", ["checkout:" + local])).rowCount).toBe(0);
+      // A different Checkout tab completes after the first one has been reconciled.
+      const second = "sub_second_" + suffix;
+      await database.update(authSchema.subscription).set({ stripeSubscriptionId: second }).where(eq(authSchema.subscription.id, local));
+      const eventB = { ...event, data: { object: { object: "checkout.session", subscription: second, metadata } } } as unknown as Stripe.Event;
+      unavailable = true;
+      await expect(reconcileDeletedCheckout(database, api, true, eventB)).rejects.toThrow("Could not verify");
+      expect((await pool.query("SELECT state FROM cleanup_review WHERE reference = $1", [second])).rows).toEqual([{ state: "failed" }]);
+      unavailable = false;
+      await reconcileDeletedCheckout(database, api, true, eventB);
+      await reconcileDeletedCheckout(database, api, true, eventB);
+      expect((await pool.query("SELECT state FROM cleanup_review WHERE reference = $1", [second])).rowCount).toBe(0);
+      await reconcileDeletedCheckout(database, api, true, event);
+      expect(attempts).toBe(2);
+      expect(keys.size).toBe(2);
+      await pool.query("UPDATE cleanup_review SET created_at=now()-interval '31 days' WHERE checkout_proof IS NOT NULL");
+      const late = { ...event, data: { object: { object: "checkout.session", subscription: "sub_expired", metadata } } } as unknown as Stripe.Event;
+      await reconcileDeletedCheckout(database, api, true, late);
+      expect(attempts).toBe(2);
+    });
+
+    test("assistant erasure failure keeps a review reference after the account is gone", async () => {
+      const target = await signUpVerified(`assistant-failed-${suffix}@example.test`);
+      registerAccountDeletionHooks({ async deleteConversationHistory() {
+        throw new Error("Assistant history storage is unavailable.");
+      } });
+      const facts = await deletion.deleteUserAccount(target.id);
+      expect(facts.conversationCleanup).toBe("failed");
+      expect((await pool.query('SELECT id FROM "user" WHERE id = $1', [target.id])).rowCount).toBe(0);
+      expect((await pool.query(
+        "SELECT state, resolved_at FROM cleanup_review WHERE service = 'assistant' AND reference = $1",
+        [target.id],
+      )).rows).toEqual([{ state: "failed", resolved_at: null }]);
     });
 
     test("admin removal runs the same routine with admin guards intact", async () => {
@@ -349,12 +456,40 @@ if (url) {
         ).status,
       ).toBe(404);
 
+      const erased: string[] = [];
+      registerAccountDeletionHooks({ async deleteConversationHistory(id) {
+        const record = await pool.query('SELECT id FROM "user" WHERE id = $1', [id]);
+        if (record.rowCount) throw new Error("Account still exists");
+        erased.push(id);
+      } });
+      await pool.query("ALTER TABLE admin_audit_log ADD CONSTRAINT reject_delete CHECK (action <> 'delete') NOT VALID");
+      try {
+        const failed = await call("admin/remove-user", { userId: target.id }, operatorCookie);
+        expect(failed.status).toBe(500);
+        expect(stripeCancels).not.toContain(`sub_admin_${suffix}`);
+        expect(erased).toEqual([]);
+        expect(postHogDeletions).not.toContain(target.id);
+        expect((await pool.query('SELECT id FROM "user" WHERE id = $1', [target.id])).rowCount).toBe(1);
+        expect((await pool.query("SELECT id FROM cleanup_review WHERE reference = $1", [target.id])).rowCount).toBe(0);
+      } finally {
+        await pool.query("ALTER TABLE admin_audit_log DROP CONSTRAINT reject_delete");
+      }
+
       const removed = await call(
         "admin/remove-user",
         { userId: target.id },
         operatorCookie,
       );
       expect(removed.status).toBe(200);
+      expect(await removed.json()).toMatchObject({ success: true, scheduled: 1, unconfirmed: 0 });
+      expect(erased).toEqual([target.id]);
+      const audit = await pool.query("SELECT actor_id, action, metadata FROM admin_audit_log WHERE resource_id = $1 ORDER BY action", [target.id]);
+      expect(audit.rows).toEqual([
+        { actor_id: operator.id, action: "delete", metadata: { outcome: "succeeded" } },
+        { actor_id: operator.id, action: "deletion_cleanup", metadata: { scheduled: 1, unconfirmed: 0, posthog: "queued", assistant: "done" } },
+      ]);
+      expect((await pool.query("SELECT service, state FROM cleanup_review WHERE reference = $1", [target.id])).rows)
+        .toEqual([{ service: "posthog", state: "queued" }]);
       expect(
         await database
           .select()

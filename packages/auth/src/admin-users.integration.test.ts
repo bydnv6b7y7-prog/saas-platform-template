@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { betterAuth } from "better-auth";
 import { memoryAdapter } from "better-auth/adapters/memory";
 
-import { createAdminAccess } from "./admin";
+import { createAdminAccess, type AdminUserAuditEntry } from "./admin";
 import { createEmailVerificationOptions } from "./email-verification";
 
 const baseURL = "http://localhost:4099";
@@ -15,7 +15,7 @@ const newUser = {
   data: { emailVerified: true },
 };
 
-function fixture(bootstrap = false) {
+function fixture(bootstrap = false, onAudit?: (entry: AdminUserAuditEntry) => Promise<void>) {
   const database: Record<string, any[]> = {
     user: [],
     session: [],
@@ -29,7 +29,7 @@ function fixture(bootstrap = false) {
     baseURL,
     secret: "isolated-admin-test-secret-with-more-than-32-characters",
     plugins: [
-      createAdminAccess(bootstrap ? "test-admin-id" : "").betterAuthPlugin(),
+      createAdminAccess(bootstrap ? "test-admin-id" : "", { onAudit }).betterAuthPlugin(),
       ...verification.plugins,
     ],
     advanced: {
@@ -347,6 +347,28 @@ describe("admin user management through Better Auth", () => {
     expect(f.database.session).toHaveLength(1);
   });
 
+  test("impersonation permits session status and return but blocks account and credential management", async () => {
+    const audit: AdminUserAuditEntry[] = [];
+    const f = fixture(false, async (entry) => { audit.push(entry); });
+    const actor = await f.seed();
+    const target = await f.seed("user", "member@example.invalid");
+    const response = await f.call("admin/impersonate-user", { userId: target.user.id }, actor.cookie);
+    expect(response.status).toBe(200);
+    const cookie = response.headers.getSetCookie().map((item) => item.split(";")[0]!).filter((item) => !item.endsWith("=")).join("; ");
+    expect(await (await f.call("get-session", undefined, cookie)).json()).toMatchObject({ user: { id: target.user.id } });
+    for (const [path, input] of [
+      ["list-sessions", undefined], ["revoke-other-sessions", {}], ["list-accounts", undefined],
+      ["get-access-token", { providerId: "google" }], ["update-user", { name: "No" }],
+      ["admin/list-users", undefined], ["admin/has-permission", { permissions: { user: ["list"] } }],
+    ] as const) {
+      expect((await f.call(path, input, cookie)).status, path).toBe(403);
+    }
+    expect((await f.call("admin/stop-impersonating", {}, cookie)).status).toBe(200);
+    expect(audit.map(({ actorId, resourceId, action }) => [actorId, resourceId, action])).toEqual([
+      [actor.user.id, target.user.id, "impersonate"], [actor.user.id, target.user.id, "stop_impersonating"],
+    ]);
+  });
+
   test("role revocation applies to existing sessions and foreign origins cannot mutate users", async () => {
     const f = fixture();
     const actor = await f.seed();
@@ -374,5 +396,91 @@ describe("admin user management through Better Auth", () => {
       (await f.call("admin/create-user", newUser, other.cookie)).status,
     ).toBe(403);
     expect(f.database.user).toHaveLength(2);
+  });
+
+  test("records sanitized audit entries across user mutations without leaking secrets and enforces ban guards", async () => {
+    const auditEntries: AdminUserAuditEntry[] = [];
+    const f = fixture(false, async (entry) => {
+      auditEntries.push(entry);
+    });
+    const adminActor = await f.seed("admin", "admin@example.invalid");
+    const operatorActor = await f.seed("operator", "operator@example.invalid");
+
+    // Operator cannot ban an admin account, nor create/delete users.
+    expect(
+      (
+        await f.call(
+          "admin/ban-user",
+          { userId: adminActor.user.id, banReason: "Nope" },
+          operatorActor.cookie,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (await f.call("admin/create-user", newUser, operatorActor.cookie)).status,
+    ).toBe(403);
+
+    // Admin cannot ban themselves.
+    expect(
+      (
+        await f.call(
+          "admin/ban-user",
+          { userId: adminActor.user.id, banReason: "Self" },
+          adminActor.cookie,
+        )
+      ).status,
+    ).toBe(400);
+
+    // Admin creates, bans, unbans, resets password, revokes sessions, and removes a user.
+    const created = await f.call("admin/create-user", newUser, adminActor.cookie);
+    expect(created.status).toBe(200);
+    const { user } = (await created.json()) as { user: { id: string } };
+    expect((await f.signIn(newUser.email)).status).toBe(200);
+
+    expect(
+      (
+        await f.call(
+          "admin/ban-user",
+          { userId: user.id, banReason: "Spam", banExpiresIn: 3600 },
+          adminActor.cookie,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (await f.call("admin/unban-user", { userId: user.id }, adminActor.cookie)).status,
+    ).toBe(200);
+    expect(
+      (
+        await f.call(
+          "admin/set-user-password",
+          { userId: user.id, newPassword: "SuperSecretNewPassword99!" },
+          adminActor.cookie,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await f.call(
+          "admin/revoke-user-sessions",
+          { userId: user.id },
+          adminActor.cookie,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (await f.call("admin/remove-user", { userId: user.id }, adminActor.cookie)).status,
+    ).toBe(200);
+
+    expect(auditEntries.map((entry) => entry.action)).toEqual([
+      "create",
+      "ban",
+      "unban",
+      "set_password",
+      "revoke_sessions",
+      "delete",
+    ]);
+    const serialized = JSON.stringify(auditEntries);
+    expect(serialized).not.toContain(password);
+    expect(serialized).not.toContain("SuperSecretNewPassword99!");
   });
 });

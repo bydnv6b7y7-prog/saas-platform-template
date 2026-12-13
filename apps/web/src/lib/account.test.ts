@@ -22,8 +22,9 @@ function stubFetch(status: number, body: unknown) {
 
 describe("deleteAccount", () => {
   it("posts the typed email to the account-deletion endpoint", async () => {
-    const calls = stubFetch(200, { success: true });
-    await deleteAccount("user@example.com");
+    const receipt = { success: true, scheduled: 1, unconfirmed: 2 } as const;
+    const calls = stubFetch(200, receipt);
+    expect(await deleteAccount("user@example.com")).toEqual(receipt);
     expect(calls).toHaveLength(1);
     expect(calls[0]!.url).toContain("/api/auth/account/delete");
     expect(calls[0]!.init.method).toBe("POST");
@@ -31,6 +32,13 @@ describe("deleteAccount", () => {
     expect(JSON.parse(calls[0]!.init.body as string)).toEqual({
       email: "user@example.com",
     });
+  });
+
+  it("requires an explicit deletion receipt, even for successful HTTP status", async () => {
+    for (const body of [{}, { success: false }, { success: true, scheduled: 1, unconfirmed: -1 }]) {
+      stubFetch(200, body);
+      await expect(deleteAccount("user@example.com")).rejects.toThrow("Deletion status unknown");
+    }
   });
 
   it("surfaces the server message for confirmation mismatches", async () => {

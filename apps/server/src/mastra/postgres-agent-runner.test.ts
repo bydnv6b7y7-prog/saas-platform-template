@@ -20,6 +20,7 @@ import {
   PostgresAgentRunner,
 } from "./postgres-agent-runner";
 
+import { modelResponseProgress } from "./model-response-progress";
 import { subscriptionAssistantContext } from "./request-context";
 
 type FakeRun = StartedAgentRun & {
@@ -37,6 +38,15 @@ class FakeAgentRunStore implements AgentRunStore {
   readonly runs: FakeRun[] = [];
   rejectAppends = false;
 
+  async beginFinalization(record: { id: string; ownerToken: string }) {
+    const run = this.runs.find((candidate) => candidate.id === record.id);
+    if (!run || run.ownerToken !== record.ownerToken || run.status !== "running") {
+      return null;
+    }
+    run.status = "finalizing";
+    return { stopRequested: run.stopRequested };
+  }
+
   async claimExpiredRun(input: {
     threadId: string;
     ownerToken: string;
@@ -52,9 +62,13 @@ class FakeAgentRunStore implements AgentRunStore {
     if (!run) return null;
     run.status = "finalizing";
     run.ownerToken = input.ownerToken;
-    run.stopRequested = false;
     run.expired = false;
-    return { id: run.id, runId: run.runId, ownerToken: run.ownerToken };
+    return {
+      id: run.id,
+      runId: run.runId,
+      ownerToken: run.ownerToken,
+      stopRequested: run.stopRequested,
+    };
   }
 
   async startRun(input: {
@@ -126,7 +140,9 @@ class FakeAgentRunStore implements AgentRunStore {
   }) {
     void input.leaseMs;
     const run = this.runs.find((candidate) => candidate.id === input.runRecordId);
-    return run && run.ownerToken === input.ownerToken && run.status === "running"
+    return run &&
+      run.ownerToken === input.ownerToken &&
+      (run.status === "running" || run.status === "finalizing")
       ? { stopRequested: run.stopRequested }
       : null;
   }
@@ -180,12 +196,21 @@ class FakeAgentRunStore implements AgentRunStore {
     const after = afterEventId ? Number(afterEventId) : 0;
     return this.runs
       .filter((run) => run.threadId === threadId)
-      .flatMap((run) => run.events)
+      .flatMap((run) =>
+        run.events.map((event) => ({
+          ...event,
+          runId: run.runId,
+          runStatus: run.status,
+        })),
+      )
       .filter((event) => Number(event.id) > after)
       .sort((left, right) => Number(left.id) - Number(right.id));
   }
 
-  async deleteThreadHistory(threadId: string) {
+  async deleteThreadHistory(
+    threadId: string,
+    canonical?: { threadId: string; remove: () => Promise<void> },
+  ) {
     if (await this.findActiveRun(threadId)) {
       return { active: true, deletedRunCount: 0 };
     }
@@ -194,6 +219,7 @@ class FakeAgentRunStore implements AgentRunStore {
       const index = this.runs.indexOf(run);
       this.runs.splice(index, 1);
     }
+    await canonical?.remove();
     return { active: false, deletedRunCount: matches.length };
   }
 
@@ -604,8 +630,8 @@ describe("PostgresAgentRunner", () => {
       rawEvent: { details: "private provider data" },
     };
     const history = spyOn(store, "loadThreadEvents")
-      .mockResolvedValueOnce([{ id: "1", sequence: 0, event: error }])
-      .mockResolvedValueOnce([{ id: "2", sequence: 1, event: error }]);
+      .mockResolvedValueOnce([{ id: "1", sequence: 0, event: error, runId: "run-1", runStatus: "failed" }])
+      .mockResolvedValueOnce([{ id: "2", sequence: 1, event: error, runId: "run-1", runStatus: "failed" }]);
     const runner = new PostgresAgentRunner({ store });
 
     const replayed = await collect(runner.connect({ threadId: "thread-1" }));
@@ -940,5 +966,133 @@ describe("PostgresAgentRunner", () => {
       message: "The previous assistant response was interrupted before it completed.",
       code: "INCOMPLETE_STREAM",
     });
+  });
+
+  it("preserves a pending stop request when recovering an expired run", async () => {
+    const store = new FakeAgentRunStore();
+    const expired = store.seedExpiredRun("thread-1", [
+      {
+        type: EventType.RUN_STARTED,
+        threadId: "thread-1",
+        runId: "expired-run",
+      },
+    ] as BaseEvent[]);
+    expired.stopRequested = true;
+    const runner = new PostgresAgentRunner({
+      store,
+      leaseMs: 100,
+      heartbeatMs: 20,
+      connectPollMs: 2,
+    });
+
+    const replayed = await lastValueFrom(
+      runner.connect({ threadId: "thread-1" }).pipe(toArray()),
+    );
+
+    expect(expired.status).toBe("stopped");
+    expect(replayed.at(-1)?.type).toBe(EventType.RUN_FINISHED);
+  });
+
+  it("keeps renewing the lease while settling thread work during finalization", async () => {
+    const store = new FakeAgentRunStore();
+    let finalizingHeartbeats = 0;
+    const originalHeartbeat = store.heartbeat.bind(store);
+    store.heartbeat = async (input) => {
+      const run = store.runs.find((candidate) => candidate.id === input.runRecordId);
+      if (run?.status === "finalizing") finalizingHeartbeats += 1;
+      return originalHeartbeat(input);
+    };
+    const runner = new PostgresAgentRunner({
+      store,
+      leaseMs: 100,
+      heartbeatMs: 5,
+      settleThread: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      },
+    });
+
+    const events = await collect(
+      runner.run(
+        requestFor(async (_input, subscriber) => {
+          for (const event of successfulEvents(runInput())) {
+            await subscriber.onEvent?.({ event } as never);
+          }
+        }),
+      ),
+    );
+
+    expect(finalizingHeartbeats).toBeGreaterThan(0);
+    expect(store.runs[0]?.status).toBe("completed");
+    expect(events.at(-1)?.type).toBe(EventType.RUN_FINISHED);
+  });
+
+  it("flushes the first text delta immediately and coalesces rapid follow-up deltas", async () => {
+    const store = new FakeAgentRunStore();
+    const runner = new PostgresAgentRunner({
+      store,
+      textCoalesceMs: 100,
+    });
+    const input = runInput();
+    const events = await collect(
+      runner.run(
+        requestFor(async (_input, subscriber) => {
+          await subscriber.onEvent?.({
+            event: { type: EventType.RUN_STARTED, threadId: input.threadId, runId: input.runId },
+          } as never);
+          await subscriber.onEvent?.({
+            event: { type: EventType.TEXT_MESSAGE_START, messageId: "m1", role: "assistant" },
+          } as never);
+          for (const delta of ["Hi", " ", "there", "!"]) {
+            await subscriber.onEvent?.({
+              event: { type: EventType.TEXT_MESSAGE_CONTENT, messageId: "m1", delta },
+            } as never);
+          }
+          await subscriber.onEvent?.({
+            event: { type: EventType.TEXT_MESSAGE_END, messageId: "m1" },
+          } as never);
+          await subscriber.onEvent?.({
+            event: { type: EventType.RUN_FINISHED, threadId: input.threadId, runId: input.runId },
+          } as never);
+        }, undefined, input),
+      ),
+    );
+
+    const contentDeltas = events
+      .filter((e) => e.type === EventType.TEXT_MESSAGE_CONTENT)
+      .map((e) => ("delta" in e ? e.delta : ""));
+    expect(contentDeltas).toEqual(["Hi", " there!"]);
+    expect(
+      store.runs[0]?.events.filter((row) => row.event.type === EventType.TEXT_MESSAGE_CONTENT),
+    ).toHaveLength(2);
+  });
+
+  it("emits transient reasoning and receiving phase events live without persisting them", async () => {
+    const store = new FakeAgentRunStore();
+    const runner = new PostgresAgentRunner({ store });
+    const input = runInput();
+    const events = await collect(
+      runner.run(
+        requestFor(async (_input, subscriber) => {
+          await subscriber.onEvent?.({
+            event: { type: EventType.RUN_STARTED, threadId: input.threadId, runId: input.runId },
+          } as never);
+          await subscriber.onEvent?.({
+            event: { type: EventType.REASONING_START, messageId: "r1" },
+          } as never);
+          modelResponseProgress.getStore()?.();
+          await subscriber.onEvent?.({
+            event: { type: EventType.RUN_FINISHED, threadId: input.threadId, runId: input.runId },
+          } as never);
+        }, undefined, input),
+      ),
+    );
+
+    const phases = events
+      .filter((e) => e.type === EventType.CUSTOM && "name" in e && e.name === "assistant.phase")
+      .map((e) => ("value" in e ? e.value : null));
+    expect(phases).toEqual([{ phase: "reasoning" }, { phase: "receiving" }]);
+    expect(
+      store.runs[0]?.events.some((row) => row.event.type === EventType.CUSTOM),
+    ).toBe(false);
   });
 });

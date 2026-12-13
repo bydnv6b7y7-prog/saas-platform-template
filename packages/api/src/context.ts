@@ -18,7 +18,10 @@ export async function createContext({ context }: CreateContextOptions) {
     auth: null,
     session,
     ip,
+    signal: context.req.raw.signal,
   };
 }
 
-export type Context = Awaited<ReturnType<typeof createContext>>;
+export type Context = Omit<Awaited<ReturnType<typeof createContext>>, "signal"> & {
+  signal?: AbortSignal;
+};

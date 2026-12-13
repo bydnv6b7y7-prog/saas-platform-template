@@ -1,15 +1,18 @@
 import {
   canStartCheckout,
   withAdminAccess,
+  withAppleAccess,
 } from "@northwind/billing";
-import { db } from "@northwind/db";
+import { and, db, eq, isNull } from "@northwind/db";
+import { registrationFact } from "@northwind/db/schema/admin-reporting";
+import { withAdminTransactions, type AdminWrite } from "./admin-transaction";
 import * as schema from "@northwind/db/schema/auth";
 import { APPLE_APPLICATION } from "@northwind/env/apple-application";
 import { resolvePostHogDeletionConfig } from "@northwind/env/posthog";
 import { env } from "@northwind/env/server";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
-import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
+import { APIError, createAuthMiddleware, getAuthoritativeSessionFromCtx } from "better-auth/api";
 
 import { adminAccess, createAdminAccess } from "./admin";
 import { appStoreBilling } from "./app-store-billing";
@@ -51,6 +54,7 @@ export const enabledSocialProviderIds = socialAuth.enabledProviderIds;
 export const stripeBilling: StripeBillingService = createStripeBilling({
   NODE_ENV: env.NODE_ENV,
   DEPLOY_STAGE: env.DEPLOY_STAGE,
+  STRIPE_REPORT_ACCOUNT_ID: env.STRIPE_REPORT_ACCOUNT_ID,
   STRIPE_SECRET_KEY: env.STRIPE_SECRET_KEY,
   STRIPE_WEBHOOK_SECRET: env.STRIPE_WEBHOOK_SECRET,
   STRIPE_PRICE_PRO_MONTHLY: env.STRIPE_PRICE_PRO_MONTHLY,
@@ -63,19 +67,26 @@ const accountDeletion = createAccountDeletion({
   stripe: stripeBilling,
   sendEmail: cloudflareEmailSender,
   secret: env.BETTER_AUTH_SECRET,
+  posthogProject: postHogDeletion.configured ? postHogDeletion.projectId : undefined,
   deletePostHogPerson: postHogDeletion.configured
     ? createPostHogPersonDeleter(postHogDeletion)
     : null,
 });
 
-export function getUserBillingStatus(userId: string) {
-  return readUserBillingStatus(userId, stripeBilling);
+export async function getUserBillingStatus(userId: string) {
+  const [stripe, apple] = await Promise.all([
+    readUserBillingStatus(userId, stripeBilling),
+    appStoreBilling.service && appStoreBilling.environments.includes("Production")
+      ? appStoreBilling.service.status(userId, "Production") : null,
+  ]);
+  return withAppleAccess(stripe, apple);
 }
 
-function createAuth() {
+function createAuth(write?: AdminWrite) {
+  const database = write?.tx ?? db;
   return betterAuth({
     ...emailVerificationOptions,
-    database: drizzleAdapter(db, {
+    database: drizzleAdapter(database, {
       provider: "pg",
 
       schema: schema,
@@ -89,12 +100,33 @@ function createAuth() {
         create: {
           after: async (user, context) => {
             const authMethod = signupAuthMethodFromContext(context);
-            if (!authMethod) return;
+            const managed = context?.path === "/admin/create-user";
+            const internal = adminAccess.canAccessPanel(user);
+            const live = env.NODE_ENV === "production" && env.DEPLOY_STAGE === "production";
+            const headers = context?.request?.headers ?? context?.headers;
+            const platform = !authMethod ? "unknown" : context?.path === "/sign-in/social" ? "native"
+              : context?.path === "/callback/:id" || headers?.get("origin") === env.CORS_ORIGIN ? "web" : "unknown";
+            // A browser signal is observational only. OAuth callbacks without
+            // evidence at creation remain outside the activation denominator.
+            const analyticsEligible = live && !internal && authMethod === "email" && platform === "web" &&
+              !!env.POSTHOG_PROJECT_TOKEN && headers?.get("x-analytics-sample") === "web";
+            await database.insert(registrationFact).values({
+              userId: user.id, createdAt: user.createdAt, verifiedAt: user.emailVerified ? user.createdAt : null,
+              origin: managed ? "managed" : authMethod ? "self" : "unknown",
+              method: authMethod, internal, live, platform, analyticsEligible,
+            }).onConflictDoNothing();
+            if (!authMethod || managed || internal || !live) return;
             serverAnalytics.captureUserSignedUp({
-              authMethod,
+              authMethod, platform, analyticsEligible,
               createdAt: user.createdAt,
               userId: user.id,
             });
+          },
+        },
+        update: {
+          after: async (user) => {
+            if (user.emailVerified) await database.update(registrationFact).set({ verifiedAt: new Date() })
+              .where(and(eq(registrationFact.userId, user.id), isNull(registrationFact.verifiedAt)));
           },
         },
       },
@@ -102,9 +134,11 @@ function createAuth() {
     hooks: {
       before: createAuthMiddleware(async (context) => {
         if (!stripeBilling.configured || context.path !== "/subscription/upgrade") return;
-
-        const session = await getSessionFromCtx(context);
+        const session = await getAuthoritativeSessionFromCtx(context);
         if (!session) return;
+        if ((session.session as { impersonatedBy?: string }).impersonatedBy) {
+          throw new APIError("FORBIDDEN", { message: "Exit impersonation before changing billing or account security." });
+        }
         const billingStatus = await getUserBillingStatus(session.user.id);
         const status = adminAccess.allows(session.user)
           ? withAdminAccess(billingStatus)
@@ -114,6 +148,7 @@ function createAuth() {
             message:
               status.accessSource === "admin"
                 ? "Administrator accounts already include Pro access"
+                : status.apple?.active ? "Manage your existing subscription in the App Store."
                 : "Manage the existing subscription from the billing portal",
           });
         }
@@ -135,6 +170,8 @@ function createAuth() {
     plugins: [
       createAdminAccess(env.ADMIN_USER_IDS, {
         onDeleteUser: accountDeletion.deleteUserAccount,
+        onLock: write?.lock ?? (async () => { throw new APIError("FORBIDDEN"); }),
+        onAudit: write?.audit ?? (async () => { throw new APIError("FORBIDDEN"); }),
       }).betterAuthPlugin(),
       accountDeletion.plugin,
       ...(stripeBilling.plugin ? [stripeBilling.plugin] : []),
@@ -148,7 +185,11 @@ type AppAuth = Pick<ReturnType<typeof createAuth>, "handler"> & {
   api: Pick<ReturnType<typeof createAuth>["api"], "getSession" | "runAppStoreMaintenance">;
 };
 
-export const auth: AppAuth = createAuth();
+const shared = createAuth();
+export const auth: AppAuth = {
+  api: shared.api,
+  handler: withAdminTransactions(db, shared.handler, (write) => createAuth(write).handler),
+};
 
 export function shutdownAnalytics(): Promise<void> {
   return serverAnalytics.shutdown();

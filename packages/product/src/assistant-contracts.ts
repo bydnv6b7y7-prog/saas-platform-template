@@ -1,9 +1,116 @@
+import type { UserStoragePurpose } from "@northwind/api/user-objects";
 import { z } from "zod";
 
 import { NOTE_LIMITS } from "./notes";
 
+export {
+  AssistantProtocolText,
+  assistantContentHasToolMarkup,
+  hasAssistantToolMarkup,
+  isAssistantSideband,
+} from "./assistant-protocol";
+
+/** Display-only status projected from the terminal AG-UI event on live and replay streams. */
+export function assistantFinishedOutcome(
+  event: { outcome?: { type: string }; metadata?: Record<string, unknown> } | undefined,
+  outcome: string,
+): string {
+  if (event?.outcome) return event.outcome.type;
+  return event?.metadata?.assistantRunOutcome === "cancelled" ? "cancelled" : outcome;
+}
+
+export const ASSISTANT_OUTPUT_LIMIT_ACTIVITY = "assistant-output-limit";
+
+export const assistantContextErrors = {
+  ASSISTANT_TOOL_PROTOCOL: {
+    message:
+      "The assistant could not complete this step. Check any tool results already shown, then retry the unfinished request.",
+  },
+  ASSISTANT_CONTENT_FILTER: {
+    message: "The model provider stopped this response with its content filter.",
+  },
+  ASSISTANT_CONTEXT_LIMIT: {
+    message:
+      "This request exceeds the model’s input window. Shorten the current request or start a new conversation.",
+  },
+  ASSISTANT_MEMORY_UNAVAILABLE: {
+    message:
+      "The assistant could not prepare the conversation history for this request. Please try again.",
+  },
+  ASSISTANT_MEMORY_CONTEXT_LIMIT: {
+    message:
+      "The history model needs a larger input window. Ask the administrator to configure the memory model.",
+  },
+} as const;
+
+export type AssistantContextErrorCode = keyof typeof assistantContextErrors;
+
 /** The product's primary assistant; the platform copilot runtime, thread API and web sidecar all address it. */
 export const ASSISTANT_AGENT_ID = "assistant";
+
+export const ASSISTANT_ATTACHMENT_PATH_PREFIX = "/api/assistant/attachments";
+
+/**
+ * Signed-in users upload chat attachments directly to object storage (never inline base64).
+ * Quotas scale with Free vs Pro plan and objects are reference-counted per conversation run.
+ */
+export const assistantAttachments = {
+  name: "assistant-attachment",
+  types: {
+    "image/png": { extension: "png", magic: [0x89, 0x50, 0x4e, 0x47] },
+    "image/jpeg": { extension: "jpg", magic: [0xff, 0xd8, 0xff] },
+    "image/webp": { extension: "webp", magic: [0x52, 0x49, 0x46, 0x46] },
+    "application/pdf": { extension: "pdf", magic: [0x25, 0x50, 0x44, 0x46] },
+  },
+  maxBytes: 8 * 1024 * 1024,
+  uploadSeconds: 600,
+  viewSeconds: 600,
+  quota: {
+    free: { objects: 20, bytes: 100 * 1024 * 1024 },
+    pro: { objects: 300, bytes: 2 * 1024 * 1024 * 1024 },
+  },
+} satisfies UserStoragePurpose;
+
+const ATTACHMENT_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Extracts an owned assistant attachment UUID from either a relative `/api/assistant/attachments/<uuid>`
+ * path or an absolute URL whose origin is explicitly in `allowedOrigins`. Never accepts arbitrary origins.
+ */
+export function extractAssistantAttachmentId(
+  value: string,
+  allowedOrigins: readonly string[] = [],
+): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+
+  let pathname: string;
+  if (trimmed.startsWith("/")) {
+    try {
+      const parsed = new URL(trimmed, "https://assistant-attachment.local");
+      if (parsed.origin !== "https://assistant-attachment.local") return null;
+      pathname = parsed.pathname;
+    } catch {
+      return null;
+    }
+  } else {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+      if (!allowedOrigins.includes(parsed.origin)) return null;
+      pathname = parsed.pathname;
+    } catch {
+      return null;
+    }
+  }
+
+  const prefix = `${ASSISTANT_ATTACHMENT_PATH_PREFIX}/`;
+  if (!pathname.startsWith(prefix)) return null;
+  const candidate = pathname.slice(prefix.length);
+  if (!candidate || candidate.includes("/")) return null;
+  return ATTACHMENT_UUID_RE.test(candidate) ? candidate.toLowerCase() : null;
+}
 
 /** Frontend-executed tools: their results are transient page state, never persisted as run history. */
 export const ASSISTANT_PAGE_TOOL_NAMES = ["createNote"] as const satisfies readonly string[];

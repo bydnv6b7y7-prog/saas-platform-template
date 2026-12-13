@@ -1,5 +1,6 @@
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { drizzle } from "drizzle-orm/node-postgres";
+import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 
 import type { db } from "./index";
@@ -28,6 +29,11 @@ export async function applyMigrationsFor(pool: Pick<pg.Pool, "query">, tables: r
       if (table && wanted.has(table)) await pool.query(statement);
     }
   }
+}
+
+/** Applies every reviewed Drizzle migration in journal order to a dedicated test database. */
+export async function applyAllMigrations(pool: pg.Pool): Promise<void> {
+  await migrate(drizzle(pool), { migrationsFolder });
 }
 
 /** A pool and drizzle client for one dedicated test database, typed like the application's `db`. */

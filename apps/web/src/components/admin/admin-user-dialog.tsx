@@ -42,7 +42,7 @@ export function AdminUserDialog({
 }: {
   action: AdminUserAction;
   adminUserId: string;
-  onSaved: () => Promise<void>;
+  onSaved: (result?: { scheduled?: number; unconfirmed?: number }) => Promise<void>;
   onClose: () => void;
   restoreFocus: () => HTMLElement | null;
 }) {
@@ -78,9 +78,9 @@ export function AdminUserDialog({
         password,
       });
     },
-    onSuccess: async () => {
+    onSuccess: async (result) => {
       setPassword("");
-      await onSaved();
+      await onSaved(result && "scheduled" in result ? result : undefined);
       setOpen(false);
     },
     onSettled: () => {
@@ -122,8 +122,8 @@ export function AdminUserDialog({
                 {account?.email}
               </span>{" "}
               and its sign-in accounts and sessions. This cannot be undone.
-              Deleting an account does not cancel subscriptions; billing records
-              are retained.
+              We request that active card subscriptions stop at period end.
+              Apple subscriptions must be cancelled in the App Store. Required billing records are retained.
             </>
           ) : isCreate ? (
             "Add an account with an initial password."
@@ -225,7 +225,9 @@ export function AdminUserDialog({
                     aria-describedby="admin-user-role-help"
                   >
                     <option value="user">User</option>
-                    <option value="admin">Admin</option>
+                    <option value="support">Support (read-only + feedback)</option>
+                    <option value="operator">Operator (flags, settings, bans)</option>
+                    <option value="admin">Admin (full access)</option>
                     {!adminUserRoleSchema.safeParse(initial.role).success ? (
                       <option value={initial.role}>{initial.role}</option>
                     ) : null}
@@ -236,7 +238,7 @@ export function AdminUserDialog({
                   >
                     {account?.id === adminUserId
                       ? "Your own role cannot be changed here."
-                      : "Admins can manage users and settings and receive Pro access."}
+                      : "Admins have full access and Pro entitlement; Operators manage flags, settings, and bans; Support is read-only."}
                   </p>
                 </div>
                 <div>

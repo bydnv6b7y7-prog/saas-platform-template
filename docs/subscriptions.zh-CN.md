@@ -2,10 +2,12 @@
 
 [English](subscriptions.md) | **简体中文**
 
-> 状态：Current · 2026-08-30
-> 实现：Better Auth 1.7.2 官方 Stripe 插件 + Stripe Node 22.6.0 + Hosted Checkout/Portal。
+> 状态：Current · 2026-12-12
+> 实现：Better Auth 1.7.30 官方 Stripe 插件 + Stripe Node 23.1.0 + Hosted Checkout/Portal。
 
 ## 1. 权威边界
+
+本页说明 Stripe 链路。统一的 `accessSource` 还包括 `apple`、`admin` 和 `free`。已核验且仍有效的正式 Apple 订阅也提供 Pro 权益。双渠道有效时展示 Stripe 订阅，管理员授权独立计算。Apple 不重复发放 Stripe 点数。营收以[报表核对流程](./admin-implementation.zh-CN.md)为准。
 
 Stripe 是支付和订阅生命周期的外部权威，Better Auth 插件负责验证 Stripe Webhook 并把状态同步到
 PostgreSQL。应用只读这份 owner-scoped projection 判定权益，不在每个请求同步查询 Stripe，也不因浏览器
@@ -69,6 +71,8 @@ https://<API_DOMAIN>/api/auth/stripe/webhook
 - `customer.subscription.deleted`
 - `invoice.paid`
 
+生产营收报表还需订阅[报表手册中的收款、退款和争议事件](./admin-implementation.zh-CN.md#stripe)。本地开发命令只转发上述生命周期事件。
+
 把 endpoint 自己的 signing secret 保存为 `STRIPE_WEBHOOK_SECRET`。它不是 API key，测试和生产 endpoint
 各有独立 secret。签名验证和事件处理由 Better Auth 官方插件完成，不再编写第二套 Webhook handler。
 
@@ -105,9 +109,7 @@ Hosted Checkout 位于 `checkout.stripe.com`。Stripe 可能在该托管页加�
 
 ### Secret key
 
-优先创建 restricted key；当前 Stripe Dashboard 的最小权限为 Customers 写、Products 读、Prices 读、
-Subscriptions 写、Checkout Sessions 写、Customer Portal 写。Webhook 签名在本地验证，不给运行时密钥
-Webhook Endpoints 权限。若平台有稳定出口 IP，再增加 IP allowlist。定期轮换并检查 Stripe API logs。
+按实际功能配置受限密钥，逐项验证客户、商品与价格、订阅、Checkout 和 Portal 的权限。启用报表后还要验证读取当前账号、余额流水、收款、退款、争议、发票付款关联和发票行。核对失败应进入待核查状态。Webhook 在服务端用独立签名密钥验签。
 
 ## 3. 服务端环境变量
 
@@ -148,10 +150,7 @@ Auth 会在最终 success URL 前使用中间跳转等待 Webhook projection；�
 Customer ID、Subscription ID、resourceId 或内部 metadata。若状态读取失败，Pricing 会禁用 Checkout，
 避免生成重复订阅。
 
-AG-UI Runtime 会在服务端读取同一份订阅 projection，并把登录用户映射为 Free 或 Pro 额度；自定义
-assistant thread 接口对所有登录用户开放。权益来源按 `admin → subscription → free` 判定：管理员获得
-Pro 额度但不产生 Stripe subscription；订阅用户必须由 Webhook projection 的 `grantsAccess=true` 授权；
-其余用户使用 Free 额度。Free 默认最多 5 次运行/5 分钟、5 次运行/UTC 日，Pro 默认最多 10 次运行/5
+助手与 Web 共用服务端权益。按 `admin → subscription → apple → free` 判定，前三者使用 Pro 限额。Free 默认最多 5 次运行/5 分钟、5 次运行/UTC 日，Pro 默认最多 10 次运行/5
 分钟、100 次运行/UTC 日。只有用户主动发起的 Agent Run 才会预留额度，失败或取消的运行会释放预留。
 计数写入现有 PostgreSQL `usage_buckets`，以不可逆用户哈希作为主体，跨实例一致，不依赖进程内计数。
 
@@ -159,47 +158,19 @@ Pro 额度但不产生 Stripe subscription；订阅用户必须由 Webhook proje
 数据库配置，当前运行继续使用原额度快照；修改额度不清空已有用量。首次保存前兼容四项
 `ASSISTANT_*_RUN_LIMIT_*` 环境变量，缺省值来自共享合同。首次实际保存后全部额度由数据库接管。
 
-配置快照与修改人、时间、版本和前后值审计使用新增迁移 `0013_operational_settings.sql`；
+配置与审计写入 `runtime_settings` 和 `runtime_settings_audit`。
 用量计数继续复用 `usage_buckets`。默认值、并发保存与发布步骤见[配置与 Admin Settings](./configuration.zh-CN.md)。
 
 Better Auth 的生产默认 rate limit 保持启用；创建 Checkout 与 Portal session 另外限制为每个来源每分钟
 10 次。`/subscription/upgrade` 还有服务端 before hook：只要本地仍有非终止订阅，就拒绝新 Checkout，
-管理员同样被拒绝新 Checkout，不能通过绕过前端制造重复订阅或无意义付费。已有真实订阅仍可进入 Portal
+管理员和拥有有效 Apple 权益的用户同样被拒绝新 Checkout，不能通过绕过前端制造重复订阅或无意义付费。已有真实订阅仍可进入 Portal
 取消，管理员产品访问不随该订阅结束。当前 Dokploy 是单个常驻 API 实例，因此沿用官方默认内存计数；横向
 扩容前必须改为 Better Auth 的 PostgreSQL 或共享 secondary storage。Webhook 不套用该自定义限流，避免
 阻断 Stripe 的合法重试。
 
-## 5. 数据库变更与发布
+## 5. 新项目安装
 
-管理员访问来源复用 Better Auth 现有 `role` / `ADMIN_USER_IDS` 与运行时投影，不新增表或字段，因此该策略
-本身不需要 `db:push` 或新 migration。以下迁移说明只适用于首次安装现有 Stripe 集成。
-
-本次必须使用：
-
-```sh
-bun run db:migrate
-```
-
-不要使用 `bun db:push`：共享/生产数据库需要版本化、可评审、可重复的 SQL migration。
-
-迁移 `0009_better_auth_stripe.sql` 同时完成：
-
-- Better Auth 1.7 必需的 `account.issuer` backfill 和 `(issuer, accountId)` unique index；
-- `user.stripe_customer_id`；
-- Better Auth Stripe 官方 `subscription` 表和查询索引。
-
-迁移 `0011_stripe_live_cutover.sql` 只处理 Sandbox → Live 的一次性遗留占位：它终结从未获得
-Stripe Subscription ID/周期状态、且 Customer ID 与 owner 精确一致的 `incomplete` 行，再清除
-同一 owner 的 Sandbox Customer ID。任何真实订阅、跨用户或语义不明确的行都保持不变。
-
-上线前应备份 `user`/`account`，在维护窗口暂停登录写入，并先盘点：
-
-```sql
-SELECT provider_id, count(*) FROM account GROUP BY provider_id ORDER BY provider_id;
-```
-
-迁移只认可本部署实际启用的 credential、Google、GitHub、Apple。存在其他 provider 会中止迁移，必须先
-根据可信 provider issuer 做显式映射并检查 collision，不能按邮箱合并用户。
+在独立空库执行 `bun run db:migrate`。模板基线已包含 Better Auth、Stripe 订阅、点包、运行设置和审计。[报表迁移](../packages/db/src/migrations/0002_admin_reporting.sql)增加注册事实、报表批次、收付款记录、清理待办和点包支付确认时间。再次执行应无重复记录。切分环境时使用独立数据库和渠道凭据。
 
 ## 6. Sandbox 回归与 Live 验收
 
@@ -213,12 +184,4 @@ SELECT provider_id, count(*) FROM account GROUP BY provider_id ORDER BY provider
 6. 重放 Webhook 不产生重复记录；签名错误返回失败；API 日志不出现 key、签名、Customer ID；
 7. `bun test`、`bun run check-types`、`bun run build`、空库 migration 和 migration idempotency 全部通过。
 
-Live 基线已于 2026-08-30 验证：生产 `/readyz` 报告 `billing.configured=true` 与
-`billing.livemode=true`；年付入口创建 Live `subscription` Checkout，金额为 USD 200/年；验收
-session 保持未支付并未授予权益。生产 smoke 固定要求 configured + Live，避免部署回退到 Sandbox。
-
-Live `Northwind Pro` Product 当前保存 Stripe tax code `txcd_10701400`（Website Information
-Services — Business Use）。商品 tax code 只是税务分类，不等于已经启用 automatic Stripe Tax。
-当前仍未自动开启 Stripe Tax、优惠码、trial、seat、删除用户时取消订阅或自建邮件催款。税务
-注册地与义务确认后，再按 [Stripe Tax for Checkout](https://docs.stripe.com/tax/checkout) 单独评审；
-不要用技术默认值替代税务决定。
+接入方启用 Live 后，用自己的正式账户核验 `/readyz`、商品与价格、签名通知和首个完整销售日。Sandbox、未付款 Checkout 和已授权赠送权益都不计为销售。删号时按[回执](./account-deletion.zh-CN.md)核实期末停续。税务配置按接入方实际需求另行审核，见 [Stripe Tax for Checkout](https://docs.stripe.com/tax/checkout)。

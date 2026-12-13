@@ -1,3 +1,4 @@
+import { deletionReceiptSchema } from "@northwind/auth/admin-user-contract";
 import { authBaseURL } from "./auth-client";
 
 type DeleteAccountResponse = {
@@ -19,9 +20,12 @@ export async function deleteAccount(email: string) {
   });
 
   const body = (await response.json().catch(() => null)) as DeleteAccountResponse | null;
-  if (!response.ok || !body?.success) {
+  if (!response.ok) {
     throw new Error(
       body?.message || "Your account could not be deleted. Try again.",
     );
   }
+  const receipt = deletionReceiptSchema.safeParse(body);
+  if (!receipt.success) throw new Error("Deletion status unknown. Check your email or contact support before trying again.");
+  return receipt.data;
 }

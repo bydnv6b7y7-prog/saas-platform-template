@@ -1,14 +1,15 @@
+import { ConnectedToolReceipts, useConnectedToolReceipts } from "@/product/assistant";
 import {
   CopilotChatInput,
   CopilotChatMessageView,
   CopilotChatView,
-  CopilotSidebarView,
   type CopilotChatInputProps,
   type CopilotChatViewProps,
 } from "@copilotkit/react-core/v2";
 import { LoaderCircle } from "lucide-react";
 import { useEffect, useRef, useState, type ComponentProps } from "react";
 
+import { AttachmentSidebarView } from "./attachment-composer";
 import { focusChatInput, useAssistantControl } from "./context";
 import { AssistantHeader } from "./header";
 import { CopilotSurfaceBridge } from "./surface-bridge";
@@ -55,6 +56,7 @@ const ThreadLoadingInput = Object.assign(
     return (
       <CopilotChatInput
         {...props}
+        onAddFile={undefined}
         onSubmitMessage={undefined}
         sendButton={{ disabled: true }}
         textArea={{
@@ -74,7 +76,9 @@ export const AssistantSidebarView = Object.assign(
     messageView,
     ...props
   }: CopilotChatViewProps) {
-    const { historyOpen, open } = useAssistantControl();
+    const { activeThreadId, historyOpen, open } = useAssistantControl();
+    const receipts = useConnectedToolReceipts(activeThreadId);
+    const loadingHistory = isConnecting && !receipts;
     const wasConnecting = useRef(isConnecting);
 
     useEffect(() => {
@@ -84,18 +88,20 @@ export const AssistantSidebarView = Object.assign(
     }, [historyOpen, isConnecting, open]);
 
     return (
-      <CopilotSidebarView
-        {...props}
-        aria-busy={isConnecting}
-        defaultOpen={false}
-        header={AssistantHeader}
-        input={isConnecting ? ThreadLoadingInput : input}
-        isConnecting={isConnecting}
-        messageView={isConnecting ? ThreadLoadingMessageView : messageView}
-        position="right"
-        toggleButton={CopilotSurfaceBridge}
-        width="var(--assistant-sidebar-width, 420px)"
-      />
+      <ConnectedToolReceipts.Provider value={receipts}>
+        <AttachmentSidebarView
+          {...props}
+          aria-busy={isConnecting}
+          defaultOpen={false}
+          header={AssistantHeader}
+          input={isConnecting ? ThreadLoadingInput : input}
+          isConnecting={loadingHistory}
+          messageView={loadingHistory ? ThreadLoadingMessageView : messageView}
+          position="right"
+          toggleButton={CopilotSurfaceBridge}
+          width="var(--assistant-sidebar-width, 420px)"
+        />
+      </ConnectedToolReceipts.Provider>
     );
   },
   CopilotChatView,

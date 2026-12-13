@@ -9,8 +9,10 @@
 import dotenv from "dotenv";
 import { resolve4 } from "node:dns/promises";
 import { existsSync, readFileSync } from "node:fs";
+import { productWorker } from "@northwind/product/deployment-worker";
 
-import { parseDeployPolicy } from "./deploy-config";
+import { reportingDeploymentLines } from "@northwind/env/admin-deployment";
+import { buildProductionDoctorConfigEnv, parseDeployPolicy } from "./deploy-config";
 import { preflight } from "./storage-cors";
 
 export type Status = "ok" | "warn" | "fail" | "off";
@@ -46,6 +48,31 @@ export function render(checks: Check[]): string {
   const warned = checks.filter((check) => check.status === "warn").length;
   lines.push("", failed ? `${failed} problem(s) must be fixed, ${warned} warning(s).` : `Ready (${warned} warning(s)).`);
   return lines.join("\n");
+}
+
+async function isPortBusy(port: number): Promise<boolean> {
+  for (const hostname of ["127.0.0.1", "::1"] as const) {
+    const busy = await Bun.connect({ hostname, port, socket: { data() {} } }).then(
+      (socket) => {
+        socket.end();
+        return true;
+      },
+      () => false,
+    );
+    if (busy) return true;
+  }
+  return false;
+}
+
+function resolvePortFromUrl(raw: string | undefined, fallback: number): number {
+  if (!raw) return fallback;
+  try {
+    const parsed = Number(new URL(raw).port);
+    if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) return parsed;
+  } catch {
+    // Fall back to default port when URL is malformed or omits port.
+  }
+  return fallback;
 }
 
 async function http(url: string, init: RequestInit = {}): Promise<{ status: number; json: any }> {
@@ -239,8 +266,12 @@ async function localChecks(): Promise<Check[]> {
     checks.push({ section: db, name: "PostgreSQL", status: "fail", detail: "cannot connect with DATABASE_URL", next: "bun run db:start" });
   }
 
-  for (const [name, port, key] of [["API", Number(server.PORT) || 3000, "PORT in apps/server/.env (then BETTER_AUTH_URL, and VITE_SERVER_URL + SERVER_URL in apps/web/.env)"], ["Web", 3001, "the web dev port is fixed at 3001"]] as const) {
-    const busy = await Bun.connect({ hostname: "127.0.0.1", port, socket: { data() {} } }).then((socket) => { socket.end(); return true; }, () => false);
+  const webPort = resolvePortFromUrl(web?.VITE_WEB_URL, 3001);
+  for (const [name, port, key] of [
+    ["API", Number(server.PORT) || 3000, "PORT in apps/server/.env (then BETTER_AUTH_URL, and VITE_SERVER_URL + SERVER_URL in apps/web/.env)"],
+    ["Web", webPort, "VITE_WEB_URL in apps/web/.env (and CORS_ORIGIN in apps/server/.env)"],
+  ] as const) {
+    const busy = await isPortBusy(port);
     checks.push(busy
       ? { section: "Ports", name: `${name} ${port}`, status: "warn", detail: "already in use (fine if it is this app's dev server)", next: `stop the other program, or change ${key}` }
       : { section: "Ports", name: `${name} ${port}`, status: "ok", detail: "free" });
@@ -259,8 +290,8 @@ async function deployChecks(): Promise<Check[]> {
   const section = "Release configuration";
   const env = read(".env.dokploy.local");
   if (!env) return [{ section, name: ".env.dokploy.local", status: "fail", detail: "missing", next: "cp .env.dokploy.example .env.dokploy.local and fill it in" }];
-  // The provisioning script reads development-only fallbacks from apps/server/.env.
-  const merged: Record<string, string | undefined> = { ...(read("apps/server/.env") ?? {}), ...env };
+  const localServerEnv = read("apps/server/.env") ?? {};
+  const prodConfigEnv = buildProductionDoctorConfigEnv(env, localServerEnv);
   const checks: Check[] = [];
   let policy: ReturnType<typeof parseDeployPolicy>;
   try {
@@ -303,6 +334,7 @@ async function deployChecks(): Promise<Check[]> {
   } else {
     const names = new Set(gh.stdout.toString().split("\n").filter(Boolean));
     const missing = ["DOKPLOY_URL", "DOKPLOY_API_KEY", "DOKPLOY_MIGRATION_APPLICATION_ID", "DOKPLOY_SERVER_APPLICATION_ID", "DOKPLOY_WEB_APPLICATION_ID",
+      ...(productWorker ? ["DOKPLOY_WORKER_APPLICATION_ID"] : []),
       "DOCKER_REGISTRY_USERNAME", "DOCKER_REGISTRY_PASSWORD", "VITE_SERVER_URL", "VITE_WEB_URL"].filter((name) => !names.has(name));
     checks.push(missing.length
       ? { section: infra, name: "GitHub Actions", status: "fail", detail: `missing secrets ${missing.join(", ")}`, next: "bun run deploy:provision, then bun run deploy:github --apply" }
@@ -310,12 +342,20 @@ async function deployChecks(): Promise<Check[]> {
   }
 
   const services = "Services";
-  const email = await emailChecks(merged, services, true);
+  const email = await emailChecks(env, services, true);
   checks.push(...email.map((check) => (check.status === "fail" && !policy.required.has("email") && /no sender/.test(check.detail) ? { ...check, status: "off" as const } : check)));
   checks.push(...await stripeChecks(env, services, policy.stage === "production" ? "live" : "test", env.VITE_SERVER_URL, policy.required.has("stripe")));
   checks.push(...await storageChecks(env, services, env.VITE_WEB_URL));
-  checks.push(...await modelChecks(merged, services));
-  checks.push(...configurationChecks(merged, services, env.VITE_SERVER_URL!).filter((check) => check.name !== "BETTER_AUTH_SECRET" || merged.BETTER_AUTH_SECRET));
+  checks.push(...await modelChecks(env, services));
+  checks.push(...configurationChecks(prodConfigEnv, services, env.VITE_SERVER_URL!).filter((check) => check.name !== "BETTER_AUTH_SECRET" || env.BETTER_AUTH_SECRET));
+  try {
+    const lines = reportingDeploymentLines(env);
+    checks.push({ section: services, name: "Admin reporting", status: lines.length ? "ok" : "off",
+      detail: lines.length ? "server settings validated locally, provider connection unverified" : "optional settings absent" });
+  } catch (error) {
+    checks.push({ section: services, name: "Admin reporting", status: "fail",
+      detail: error instanceof Error ? error.message : "invalid reporting settings" });
+  }
   if (policy.required.has("posthog") && !env.POSTHOG_PROJECT_TOKEN?.trim()) {
     checks.push({ section: services, name: "Analytics (PostHog)", status: "fail", detail: "required by REQUIRED_INTEGRATIONS but not configured" });
   }

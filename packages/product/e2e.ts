@@ -28,6 +28,86 @@ async function ask(page: Page, message: string) {
 }
 
 export const productE2E: ProductE2E = {
+  adminSteps: [{
+    name: "notes: conflicts preserve drafts, live gates honor preview, rollback and archive",
+    async run({ page, apiUrl, query }) {
+      await page.goto("/admin/features");
+      await page.getByRole("button", { name: "Create flag" }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByLabel("Flag key").fill("notes.create");
+      await dialog.getByLabel("Display name").fill("Note creation");
+      await dialog.getByLabel("Master kill-switch").click();
+      await dialog.getByRole("button", { name: "Create flag" }).click();
+      await page.getByText("Rev 1", { exact: true }).waitFor();
+      await page.getByLabel("Edit notes.create").click();
+      const name = dialog.getByLabel("Display name");
+      await name.fill("Unsaved change");
+      const other = await page.context().newPage();
+      try {
+        await other.goto("/admin/features");
+        await other.getByLabel("Toggle notes.create").click();
+        await other.getByText("Rev 2", { exact: true }).waitFor();
+      } finally {
+        await other.close();
+      }
+      const save = dialog.getByRole("button", { name: "Save changes" });
+      await save.click();
+      const keep = dialog.getByRole("button", { name: "Keep draft against revision 2" });
+      await keep.waitFor();
+      if (await save.isEnabled() || (await name.inputValue()) !== "Unsaved change") {
+        throw new Error("Concurrent changes must preserve the draft and block blind overwrites");
+      }
+      await dialog.locator("dd pre").filter({ hasText: /^false$/ }).waitFor();
+      await keep.click();
+      if (!await save.isEnabled() || (await name.inputValue()) !== "Unsaved change") {
+        throw new Error("Reviewing changes discarded the draft");
+      }
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await page.goto("/admin/features");
+      await page.getByText("Rev 2", { exact: true }).waitFor();
+      await page.goto("/notes");
+      await page.getByText("Creating notes is currently disabled.").waitFor();
+      if (await page.getByRole("button", { name: "Save note" }).isEnabled()) throw new Error("Save is still enabled");
+      const attempt = () => page.request.post(new URL("/api/notes", apiUrl).href, {
+        headers: { Origin: new URL(page.url()).origin },
+        data: { title: "Controlled write", body: "", attachmentId: null },
+      });
+      const rejected = await attempt();
+      if (rejected.status() !== 403 || !(await rejected.text()).includes("creation_disabled")) {
+        throw new Error("The API must apply the live switch before writing");
+      }
+      await page.goto("/admin/features");
+      await page.getByLabel("History for notes.create").click();
+      await dialog.getByRole("tab", { name: "Evaluation Simulator" }).click();
+      await dialog.getByRole("button", { name: "Run evaluation" }).click();
+      const result = dialog.getByText("Variant: off");
+      await result.waitFor();
+      await dialog.getByLabel("Platform").selectOption("ios");
+      await result.waitFor({ state: "hidden" });
+      await dialog.getByRole("tab", { name: "History & rollback" }).click();
+      await dialog.getByRole("button", { name: "Roll back" }).click();
+      await page.getByText("Rev 3", { exact: true }).waitFor({ state: "attached" });
+      await page.goto("/notes");
+      await page.getByRole("button", { name: "Save note", disabled: false }).waitFor();
+      if ((await attempt()).status() !== 201) throw new Error("The API stayed disabled after rollback");
+      await page.goto("/admin/features");
+      await page.getByLabel("Archive notes.create").click();
+      await page.getByLabel("Archive notes.create").waitFor({ state: "hidden" });
+      if ((await attempt()).status() !== 403) throw new Error("Archiving reopened the gate");
+      await page.keyboard.press("Control+k");
+      await dialog.getByLabel("Search admin").fill("notes.create");
+      await page.keyboard.press("Enter");
+      await dialog.getByRole("link", { name: "Note creation (archived)" }).click();
+      await page.waitForURL((url) => url.searchParams.get("archived") === "true" && url.searchParams.get("flag") === "notes.create");
+      await page.getByLabel("Restore notes.create").click();
+      await page.getByText("Rev 5", { exact: true }).waitFor();
+      await page.goto("/notes");
+      await page.getByText("Creating notes is currently disabled.").waitFor();
+      if ((await attempt()).status() !== 403) throw new Error("Restoring reopened the gate");
+      const rows = await query("SELECT 1 FROM note WHERE title = $1", ["Controlled write"]);
+      if (rows.length !== 1) throw new Error("Only the post-rollback request should have written a note");
+    },
+  }],
   modelRules: [
     {
       when: /latest notes/i,

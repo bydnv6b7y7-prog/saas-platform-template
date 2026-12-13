@@ -8,6 +8,13 @@
     "./schema/auth": {
       "default": "./src/schema/auth.ts"
     },
+    "./schema/admin-reporting": "./src/schema/admin-reporting.ts",
+    "./schema/admin-audit": {
+      "default": "./src/schema/admin-audit.ts"
+    },
+    "./schema/feature-flags": {
+      "default": "./src/schema/feature-flags.ts"
+    },
     "./schema/iap": {
       "default": "./src/schema/iap.ts"
     },
@@ -22,6 +29,9 @@
     },
     "./schema/usage": {
       "default": "./src/schema/usage.ts"
+    },
+    "./schema/prepaid": {
+      "default": "./src/schema/prepaid.ts"
     },
     "./prepaid": {
       "default": "./src/prepaid.ts"

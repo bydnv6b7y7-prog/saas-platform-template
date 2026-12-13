@@ -5,36 +5,22 @@
     {
       "idx": 0,
       "version": "7",
-      "when": 1793460012799,
+      "when": 1796873681920,
       "tag": "0000_platform_baseline",
       "breakpoints": true
     },
     {
       "idx": 1,
       "version": "7",
-      "when": 1793460013056,
-      "tag": "0001_durable_ag_ui_runs",
+      "when": 1796873682131,
+      "tag": "0001_mastra_ag_ui",
       "breakpoints": true
     },
     {
       "idx": 2,
       "version": "7",
-      "when": 1793528817804,
-      "tag": "0002_storage_and_notes",
-      "breakpoints": true
-    },
-    {
-      "idx": 3,
-      "version": "7",
-      "when": 1795922101883,
-      "tag": "0003_prepaid_text_wallet",
-      "breakpoints": true
-    },
-    {
-      "idx": 4,
-      "version": "7",
-      "when": 1795930885966,
-      "tag": "0004_subscription_monthly_grants",
+      "when": 1797074508701,
+      "tag": "0002_admin_reporting",
       "breakpoints": true
     }
   ]

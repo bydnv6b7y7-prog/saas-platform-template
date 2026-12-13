@@ -1,12 +1,21 @@
 import { randomUUID } from "node:crypto";
 
-import { ASSISTANT_PAGE_TOOL_NAMES } from "@northwind/product/assistant-contracts";
+import {
+  ASSISTANT_OUTPUT_LIMIT_ACTIVITY,
+  ASSISTANT_PAGE_TOOL_NAMES,
+  assistantContextErrors,
+} from "@northwind/product/assistant-contracts";
 import {
   EventType,
   compactEvents,
+  type ActivitySnapshotEvent,
   type BaseEvent,
+  type Message,
+  type MessagesSnapshotEvent,
   type RunErrorEvent,
+  type RunFinishedEvent,
   type RunStartedEvent,
+  type TextMessageContentEvent,
 } from "@ag-ui/client";
 import {
   AgentRunner,
@@ -16,23 +25,30 @@ import {
   type AgentRunnerRunRequest,
   type AgentRunnerStopRequest,
 } from "@copilotkit/runtime/v2";
-import { Observable, ReplaySubject } from "rxjs";
+import { mergeMap, Observable, ReplaySubject } from "rxjs";
 
-import { subscriptionAssistantContext } from "./request-context";
 import { logError } from "../logging";
-import { FAILED_RUN_MESSAGE, isCancelledRun, publicRunFailure } from "./run-lifecycle";
+import { assistantAttachmentIds } from "./attachment-refs";
+import { withinAssistantRun } from "./memory-run-lease";
+import { modelResponseProgress } from "./model-response-progress";
 import {
+  type CanonicalThreadDeletion,
   type DeleteAgentThreadHistoryResult,
   PostgresAgentRunStore,
   type AgentRunStatus,
   type AgentRunStore,
   type StartedAgentRun,
   type StoredAgentEvent,
+  type StoredThreadEvent,
 } from "./postgres-agent-run-store";
+import { subscriptionAssistantContext } from "./request-context";
+import { FAILED_RUN_MESSAGE, isCancelledRun, publicRunFailure } from "./run-lifecycle";
+import { copilotUserContext } from "./user-scoped-runner";
 
 const DEFAULT_LEASE_MS = 15_000;
 const DEFAULT_HEARTBEAT_MS = 1_000;
 const DEFAULT_CONNECT_POLL_MS = 250;
+const DEFAULT_TEXT_COALESCE_MS = 50;
 const INTERRUPTED_RUN_MESSAGE =
   "The previous assistant response was interrupted before it completed.";
 const PUBLIC_INCOMPLETE_MESSAGES = new Set([
@@ -62,7 +78,8 @@ export function isClientVisibleAgentEvent(event: BaseEvent): boolean {
 }
 
 // Older runs may contain a provider diagnostic or rawEvent from before redaction.
-function publicStoredEvent(event: BaseEvent): BaseEvent {
+// Preserve safe INCOMPLETE_STREAM diagnostics and typed platform error codes.
+function publicRunEvent(event: BaseEvent, runId: string): BaseEvent {
   if (event.type !== EventType.RUN_ERROR) return event;
   const { code, message } = event as RunErrorEvent;
   if (code === "INCOMPLETE_STREAM") {
@@ -73,7 +90,179 @@ function publicStoredEvent(event: BaseEvent): BaseEvent {
     };
     return failure;
   }
+  if (code && Object.hasOwn(assistantContextErrors, code)) {
+    const typedCode = code as keyof typeof assistantContextErrors;
+    return {
+      type: EventType.RUN_ERROR,
+      code: typedCode,
+      message: assistantContextErrors[typedCode].message,
+      metadata: { assistantRunId: runId },
+    } satisfies RunErrorEvent;
+  }
   return publicRunFailure();
+}
+
+function cancelledFinish(event: BaseEvent, stopped: boolean): BaseEvent {
+  if (!stopped || event.subagentRunId || event.type !== EventType.RUN_FINISHED) return event;
+  const finished = event as RunFinishedEvent;
+  if (finished.outcome && finished.outcome.type !== "success") return finished;
+  return { ...finished, outcome: { type: "cancelled" } } satisfies RunFinishedEvent;
+}
+
+// Legacy or live-streamed records can carry provisional prose from a step that failed
+// with a protocol/content-filter error. Project only the affected step, bounded by its
+// most recent tool result or step boundary, so earlier steps and tool receipts stay intact.
+function historicalProtocolProse(
+  rows: readonly StoredThreadEvent[],
+): (event: BaseEvent) => BaseEvent | null {
+  const omitted = new Set<BaseEvent>();
+  const corrected = new Map<BaseEvent, RunErrorEvent>();
+  const prose = new Map<string, string>();
+
+  for (const [end, { runId, runStatus, event }] of rows.entries()) {
+    if (event.subagentRunId) continue;
+    const finished =
+      event.type === EventType.RUN_FINISHED ? (event as RunFinishedEvent) : undefined;
+    const reason =
+      runStatus !== "stopped" &&
+      finished &&
+      (!finished.outcome || finished.outcome.type === "success")
+        ? finished.metadata?.mastra?.finishReason
+        : undefined;
+    const errorCode = event.type === EventType.RUN_ERROR ? (event as RunErrorEvent).code : undefined;
+    if (
+      reason !== "content-filter" &&
+      errorCode !== "ASSISTANT_TOOL_PROTOCOL" &&
+      errorCode !== "ASSISTANT_CONTENT_FILTER"
+    ) {
+      continue;
+    }
+
+    let start = end;
+    while (start > 0) {
+      const previous = rows[start - 1]!;
+      const type = previous.event.type;
+      if (
+        previous.runId !== runId ||
+        (!previous.event.subagentRunId &&
+          (type === EventType.RUN_STARTED ||
+            type === EventType.STEP_STARTED ||
+            type === EventType.STEP_FINISHED ||
+            type === EventType.TOOL_CALL_RESULT))
+      ) {
+        break;
+      }
+      start--;
+    }
+
+    const assistantIds = new Set<string>();
+    const stepParts: BaseEvent[] = [];
+    const stepText = new Map<string, string>();
+    let chunkId: string | null = null;
+    for (let i = start; i < end; i++) {
+      const part = rows[i]!.event;
+      if (part.subagentRunId) continue;
+      const id = eventMessageId(part);
+      if (part.type === EventType.TEXT_MESSAGE_START || part.type === EventType.TEXT_MESSAGE_CHUNK) {
+        if (id) {
+          chunkId = id;
+          const role = "role" in part ? part.role : undefined;
+          if (role === "assistant" || role === undefined) assistantIds.add(id);
+        }
+      } else if (
+        part.type !== EventType.TEXT_MESSAGE_CONTENT &&
+        part.type !== EventType.TEXT_MESSAGE_END
+      ) {
+        continue;
+      }
+      const owner = id ?? (part.type === EventType.TEXT_MESSAGE_CHUNK ? chunkId : null);
+      if (!owner || !assistantIds.has(owner)) continue;
+      stepParts.push(part);
+      if ("delta" in part && typeof part.delta === "string") {
+        stepText.set(owner, (stepText.get(owner) ?? "") + part.delta);
+      }
+    }
+
+    if (finished) {
+      corrected.set(event, {
+        type: EventType.RUN_ERROR,
+        code: "ASSISTANT_CONTENT_FILTER",
+        message: assistantContextErrors.ASSISTANT_CONTENT_FILTER.message,
+      });
+    }
+    for (const part of stepParts) omitted.add(part);
+    for (const [id, text] of stepText) prose.set(id, text);
+  }
+
+  // Some clients echoed history in a later input or snapshot.
+  // Match both message ID and original text while preserving any native tool calls.
+  const messages = (items: Message[]) =>
+    items.flatMap((message) => {
+      if (
+        message.role !== "assistant" ||
+        typeof message.content !== "string" ||
+        !prose.has(message.id) ||
+        message.content !== prose.get(message.id)
+      ) {
+        return [message];
+      }
+      return message.toolCalls?.length ? [{ ...message, content: "" }] : [];
+    });
+
+  return (event) => {
+    const replacement = corrected.get(event);
+    if (replacement) return replacement;
+    if (omitted.has(event)) return null;
+    if (!prose.size) return event;
+    if (event.type === EventType.RUN_STARTED) {
+      const started = event as RunStartedEvent;
+      if (started.input?.messages) {
+        return { ...started, input: { ...started.input, messages: messages(started.input.messages) } };
+      }
+    }
+    if (event.type === EventType.MESSAGES_SNAPSHOT) {
+      const snapshot = event as MessagesSnapshotEvent;
+      return { ...snapshot, messages: messages(snapshot.messages) };
+    }
+    return event;
+  };
+}
+
+// Project stored terminal reasons into an AG-UI display activity on both live delivery
+// and replay. Its stable messageId makes reconnects idempotent while keeping stored
+// assistant prose usable as model history.
+function presentTerminalEvent(event: BaseEvent): BaseEvent[] {
+  let runId: string;
+  let code: string | undefined;
+  let cancelled = false;
+  let partial = false;
+  if (event.type === EventType.RUN_ERROR) {
+    const error = event as RunErrorEvent;
+    if (
+      !error.code ||
+      !Object.hasOwn(assistantContextErrors, error.code) ||
+      typeof error.metadata?.assistantRunId !== "string"
+    ) {
+      return [event];
+    }
+    runId = error.metadata.assistantRunId;
+    code = error.code;
+  } else if (event.type === EventType.RUN_FINISHED) {
+    const finished = event as RunFinishedEvent;
+    cancelled = finished.outcome?.type === "cancelled";
+    partial = finished.metadata?.mastra?.finishReason === "length";
+    if (!partial && !cancelled) return [event];
+    runId = finished.runId;
+  } else {
+    return [event];
+  }
+  const notice: ActivitySnapshotEvent = {
+    type: EventType.ACTIVITY_SNAPSHOT,
+    activityType: ASSISTANT_OUTPUT_LIMIT_ACTIVITY,
+    messageId: `assistant-output-limit:${runId}`,
+    content: { runId, ...(code && { code }), ...(cancelled && { cancelled, partial }) },
+  };
+  return [notice, event];
 }
 
 type FinalStatus = Exclude<AgentRunStatus, "running" | "finalizing">;
@@ -90,9 +279,12 @@ type ActiveRun = {
 
 type PostgresAgentRunnerOptions = {
   store?: AgentRunStore;
+  settleThread?: (threadId: string) => Promise<void>;
   leaseMs?: number;
   heartbeatMs?: number;
   connectPollMs?: number;
+  /** Coalescing window (ms) for consecutive TEXT_MESSAGE_CONTENT deltas; 0 disables batching. */
+  textCoalesceMs?: number;
   /** Frontend page tools whose calls a later run may answer; defaults to the product contract. */
   pageToolNames?: readonly string[];
 };
@@ -102,6 +294,21 @@ function positiveInteger(value: number, name: string): number {
     throw new Error(`${name} must be a positive integer.`);
   }
   return value;
+}
+
+function nonNegativeInteger(value: number, name: string): number {
+  if (!Number.isInteger(value) || value < 0) {
+    throw new Error(`${name} must be a non-negative integer.`);
+  }
+  return value;
+}
+
+function textStreamKey(event: TextMessageContentEvent): string {
+  return `${event.subagentRunId ?? ""}\0${event.messageId}`;
+}
+
+function isRollbackErrorCode(code: unknown): boolean {
+  return code === "ASSISTANT_TOOL_PROTOCOL" || code === "ASSISTANT_CONTENT_FILTER";
 }
 
 function eventMessageId(event: BaseEvent): string | null {
@@ -138,9 +345,11 @@ function statusAfter(events: readonly BaseEvent[], stopRequested = false): Final
  */
 export class PostgresAgentRunner extends AgentRunner {
   private readonly store: AgentRunStore;
+  private readonly settleThread?: PostgresAgentRunnerOptions["settleThread"];
   private readonly leaseMs: number;
   private readonly heartbeatMs: number;
   private readonly connectPollMs: number;
+  private readonly textCoalesceMs: number;
   private readonly activeRuns = new Map<string, ActiveRun>();
   private readonly runTasks = new Set<Promise<void>>();
   private readonly pageToolNames: ReadonlySet<string>;
@@ -148,6 +357,7 @@ export class PostgresAgentRunner extends AgentRunner {
   constructor(options: PostgresAgentRunnerOptions = {}) {
     super();
     this.store = options.store ?? new PostgresAgentRunStore();
+    this.settleThread = options.settleThread;
     this.pageToolNames = new Set(options.pageToolNames ?? ASSISTANT_PAGE_TOOL_NAMES);
     this.leaseMs = positiveInteger(options.leaseMs ?? DEFAULT_LEASE_MS, "leaseMs");
     this.heartbeatMs = positiveInteger(
@@ -157,6 +367,10 @@ export class PostgresAgentRunner extends AgentRunner {
     this.connectPollMs = positiveInteger(
       options.connectPollMs ?? DEFAULT_CONNECT_POLL_MS,
       "connectPollMs",
+    );
+    this.textCoalesceMs = nonNegativeInteger(
+      options.textCoalesceMs ?? DEFAULT_TEXT_COALESCE_MS,
+      "textCoalesceMs",
     );
     if (this.heartbeatMs >= this.leaseMs) {
       throw new Error("heartbeatMs must be shorter than leaseMs.");
@@ -180,7 +394,7 @@ export class PostgresAgentRunner extends AgentRunner {
       })
       .finally(() => this.runTasks.delete(task));
     this.runTasks.add(task);
-    return subject.asObservable();
+    return subject.asObservable().pipe(mergeMap(presentTerminalEvent));
   }
 
   connect(request: AgentRunnerConnectRequest): Observable<BaseEvent> {
@@ -203,19 +417,24 @@ export class PostgresAgentRunner extends AgentRunner {
         const historic = await this.store.loadThreadEvents(request.threadId);
         let cursor = historic.at(-1)?.id;
 
-        const visibleHistory = historic
-          .filter((row) => isClientVisibleAgentEvent(row.event))
-          .map((row) => publicStoredEvent(row.event));
+        const project = historicalProtocolProse(historic);
+        const visibleEvent = (row: StoredThreadEvent) => {
+          const event = isClientVisibleAgentEvent(row.event) && project(row.event);
+          return event
+            ? publicRunEvent(cancelledFinish(event, row.runStatus === "stopped"), row.runId)
+            : null;
+        };
+        const visibleHistory = historic.flatMap((row) => visibleEvent(row) ?? []);
         for (const event of compactEvents(visibleHistory)) {
           if (cancelled) return;
           subscriber.next(event);
         }
 
-        const emitRows = (rows: readonly StoredAgentEvent[]) => {
+        const emitRows = (rows: readonly StoredThreadEvent[]) => {
           for (const row of rows) {
             cursor = row.id;
-            if (!isClientVisibleAgentEvent(row.event)) continue;
-            subscriber.next(publicStoredEvent(row.event));
+            const event = visibleEvent(row);
+            if (event) subscriber.next(event);
           }
         };
 
@@ -249,7 +468,7 @@ export class PostgresAgentRunner extends AgentRunner {
         if (timer) clearTimeout(timer);
         wake?.();
       };
-    });
+    }).pipe(mergeMap(presentTerminalEvent));
   }
 
   async isRunning(request: AgentRunnerIsRunningRequest): Promise<boolean> {
@@ -300,11 +519,11 @@ export class PostgresAgentRunner extends AgentRunner {
   }
 
   /**
-   * Removes the AG-UI replay projection for a conversation. Mastra messages
-   * remain the canonical history and are deleted separately through Memory.
+   * Delete replay and, when supplied, the canonical conversation under the same run admission lock.
    */
   async deleteThreadHistory(
     threadId: string,
+    canonical?: CanonicalThreadDeletion,
   ): Promise<DeleteAgentThreadHistoryResult> {
     if (this.activeRuns.has(threadId)) {
       return { active: true, deletedRunCount: 0 };
@@ -313,7 +532,7 @@ export class PostgresAgentRunner extends AgentRunner {
     if (this.activeRuns.has(threadId)) {
       return { active: true, deletedRunCount: 0 };
     }
-    return this.store.deleteThreadHistory(threadId);
+    return this.store.deleteThreadHistory(threadId, canonical);
   }
 
   async stop(request: AgentRunnerStopRequest): Promise<boolean | undefined> {
@@ -336,9 +555,10 @@ export class PostgresAgentRunner extends AgentRunner {
     const active = [...this.activeRuns.entries()];
     await Promise.allSettled(
       active.map(async ([threadId, run]) => {
-        await this.store.requestStop({ threadId, runId: run.record.runId });
-        run.stopRequested = true;
-        this.abort(run, "shutdown");
+        if (await this.store.requestStop({ threadId, runId: run.record.runId })) {
+          run.stopRequested = true;
+          this.abort(run, "shutdown");
+        }
       }),
     );
     if (this.runTasks.size === 0) return;
@@ -354,12 +574,18 @@ export class PostgresAgentRunner extends AgentRunner {
   ): Promise<void> {
     await this.finalizeExpiredRun(request.threadId);
     const ownerToken = randomUUID();
+    const userId = copilotUserContext.getStore();
+    const attachmentIds = userId
+      ? assistantAttachmentIds(request.input.messages ?? [])
+      : [];
     const record = await this.store.startRun({
+      canonicalThreadId: request.input.threadId,
       threadId: request.threadId,
       runId: request.input.runId,
       agentId: request.agent.agentId ?? "default",
       ownerToken,
       leaseMs: this.leaseMs,
+      ...(userId ? { userId, attachmentIds } : {}),
     });
     if (!record) throw new Error("Thread already running");
 
@@ -374,11 +600,23 @@ export class PostgresAgentRunner extends AgentRunner {
     };
     this.activeRuns.set(request.threadId, active);
 
+    let pendingText: {
+      event: TextMessageContentEvent;
+      endEvent?: BaseEvent;
+      timer: ReturnType<typeof setTimeout> | null;
+    } | null = null;
+    const clearPendingText = () => {
+      if (pendingText?.timer) clearTimeout(pendingText.timer);
+      pendingText = null;
+    };
+
     try {
       const events: BaseEvent[] = [];
+      let terminal: BaseEvent | undefined;
       let sequence = 0;
       let persistenceFailure: unknown;
       let persistenceQueue = Promise.resolve();
+      const lastTextFlushAt = new Map<string, number>();
 
       const persist = (event: BaseEvent) => {
         events.push(event);
@@ -402,6 +640,53 @@ export class PostgresAgentRunner extends AgentRunner {
           });
       };
 
+      const flushPendingText = () => {
+        if (!pendingText) return;
+        const { event, endEvent, timer } = pendingText;
+        if (timer) clearTimeout(timer);
+        pendingText = null;
+        lastTextFlushAt.set(textStreamKey(event), Date.now());
+        persist(event);
+        if (endEvent) persist(endEvent);
+      };
+
+      const enqueueTextContent = (textEvent: TextMessageContentEvent) => {
+        if (this.textCoalesceMs === 0) {
+          persist(textEvent);
+          return;
+        }
+        const key = textStreamKey(textEvent);
+        if (pendingText) {
+          if (!pendingText.endEvent && textStreamKey(pendingText.event) === key) {
+            pendingText.event = {
+              ...pendingText.event,
+              delta: pendingText.event.delta + textEvent.delta,
+            };
+            return;
+          }
+          flushPendingText();
+        }
+        const lastFlush = lastTextFlushAt.get(key);
+        const elapsed =
+          lastFlush === undefined ? this.textCoalesceMs : Date.now() - lastFlush;
+        if (elapsed >= this.textCoalesceMs) {
+          lastTextFlushAt.set(key, Date.now());
+          persist(textEvent);
+          return;
+        }
+        const delayMs = Math.max(1, this.textCoalesceMs - elapsed);
+        pendingText = {
+          event: textEvent,
+          timer: setTimeout(() => {
+            if (terminal || active.ownershipLost || active.storeFailed) {
+              clearPendingText();
+              return;
+            }
+            flushPendingText();
+          }, delayMs),
+        };
+      };
+
       const finalize = (error?: unknown) => {
         const appended = finalizeRunEvents(events, {
           stopRequested: active.stopRequested,
@@ -409,7 +694,8 @@ export class PostgresAgentRunner extends AgentRunner {
             ? { interruptionMessage: FAILED_RUN_MESSAGE }
             : {}),
         });
-        for (const event of appended) {
+        for (const appendedEvent of appended) {
+          const event = publicRunEvent(appendedEvent, record.runId);
           subject.next(event);
           const eventSequence = sequence++;
           if (persistenceFailure || active.ownershipLost) continue;
@@ -443,51 +729,166 @@ export class PostgresAgentRunner extends AgentRunner {
         const previousMessageIds = historicMessageIds(previousEvents);
         if (subscriptionAssistantContext.getStore()) {
           const last = request.input.messages?.at(-1);
-          if (!last || previousMessageIds.has(last.id) ||
-              !(last.role === "user" || (last.role === "tool" && this.isPendingPageTool(previousEvents, last.toolCallId)))) {
+          if (
+            !last ||
+            previousMessageIds.has(last.id) ||
+            !(
+              last.role === "user" ||
+              (last.role === "tool" && this.isPendingPageTool(previousEvents, last.toolCallId))
+            )
+          ) {
             throw new Error("A fresh user message or pending tool result is required.");
           }
         }
-        await request.agent.runAgent(request.input, {
-          onEvent: ({ event }) => {
-            let processed = event;
-            if (event.type === EventType.RUN_STARTED) {
-              const started = event as RunStartedEvent;
-              if (!started.input) {
-                const messages = request.input.messages?.filter(
-                  (message) => !previousMessageIds.has(message.id),
-                );
-                processed = {
-                  ...started,
-                  input: {
-                    ...request.input,
-                    ...(messages ? { messages } : {}),
-                  },
-                } as RunStartedEvent;
-              }
-            }
-            if (!isClientVisibleAgentEvent(processed)) return;
-            persist(processed);
-          },
-        });
+        const receiving = () => {
+          if (
+            !terminal &&
+            !active.ownershipLost &&
+            !active.stopRequested &&
+            !active.storeFailed &&
+            this.activeRuns.get(request.threadId) === active
+          ) {
+            subject.next({
+              type: EventType.CUSTOM,
+              name: "assistant.phase",
+              value: { phase: "receiving" },
+            } as BaseEvent);
+          }
+        };
+        await modelResponseProgress.run(receiving, () =>
+          withinAssistantRun(record, () =>
+            request.agent.runAgent(request.input, {
+              onEvent: ({ event }) => {
+                let processed = event;
+                if (event.type === EventType.RUN_STARTED) {
+                  const started = event as RunStartedEvent;
+                  if (!started.input) {
+                    const messages = request.input.messages?.filter(
+                      (message) => !previousMessageIds.has(message.id),
+                    );
+                    processed = {
+                      ...started,
+                      input: {
+                        ...request.input,
+                        ...(messages ? { messages } : {}),
+                      },
+                    } as RunStartedEvent;
+                  }
+                }
+                if (!isClientVisibleAgentEvent(processed)) {
+                  if (
+                    processed.type === EventType.REASONING_START ||
+                    (processed.type as string) === "THINKING_START"
+                  ) {
+                    flushPendingText();
+                    subject.next({
+                      type: EventType.CUSTOM,
+                      name: "assistant.phase",
+                      value: { phase: "reasoning" },
+                    } as BaseEvent);
+                  }
+                  return;
+                }
+                const eventForClient = publicRunEvent(processed, record.runId);
+                if (
+                  !processed.subagentRunId &&
+                  (processed.type === EventType.RUN_FINISHED ||
+                    processed.type === EventType.RUN_ERROR)
+                ) {
+                  if (
+                    processed.type === EventType.RUN_ERROR &&
+                    isRollbackErrorCode((eventForClient as RunErrorEvent).code)
+                  ) {
+                    clearPendingText();
+                  } else {
+                    flushPendingText();
+                  }
+                  // Preserve an earlier RUN_ERROR if a conflicting RUN_FINISHED follows.
+                  if (!terminal || terminal.type !== EventType.RUN_ERROR) {
+                    terminal = eventForClient;
+                  }
+                } else if (
+                  eventForClient.type === EventType.TEXT_MESSAGE_CONTENT &&
+                  typeof (eventForClient as TextMessageContentEvent).messageId === "string" &&
+                  typeof (eventForClient as TextMessageContentEvent).delta === "string"
+                ) {
+                  enqueueTextContent(eventForClient as TextMessageContentEvent);
+                } else if (
+                  eventForClient.type === EventType.TEXT_MESSAGE_END &&
+                  pendingText &&
+                  !pendingText.endEvent &&
+                  eventMessageId(eventForClient) === pendingText.event.messageId &&
+                  (eventForClient.subagentRunId ?? "") === (pendingText.event.subagentRunId ?? "")
+                ) {
+                  // Hold a matching TEXT_MESSAGE_END with its buffered delta so a rollback
+                  // RUN_ERROR emitted right after transformChunks's synthetic closer still
+                  // discards un-flushed text instead of flushing it first.
+                  pendingText.endEvent = eventForClient;
+                } else {
+                  flushPendingText();
+                  persist(eventForClient);
+                }
+              },
+            }),
+          ),
+        );
+        if (active.ownershipLost || active.storeFailed) clearPendingText();
+        else flushPendingText();
         await persistenceQueue;
         if (persistenceFailure) throw persistenceFailure;
       } catch (error) {
+        if (
+          active.ownershipLost ||
+          active.storeFailed ||
+          (error instanceof Error && isRollbackErrorCode(error.message))
+        ) {
+          clearPendingText();
+        } else {
+          flushPendingText();
+        }
         runError = error;
         if (!active.stopRequested && !active.ownershipLost) {
           this.logFailure("run", error);
         }
       }
 
+      if (!active.ownershipLost && !persistenceFailure) {
+        try {
+          const disposition = await this.store.beginFinalization(record);
+          if (!disposition) {
+            active.ownershipLost = true;
+            this.logFailure("finish", new Error("AG-UI run ownership was lost."));
+          } else {
+            active.stopRequested = disposition.stopRequested;
+          }
+        } catch (error) {
+          persistenceFailure ??= error;
+          active.storeFailed = true;
+          this.logFailure("finish", error);
+        }
+      }
+
+      if (terminal && !active.stopRequested && !active.ownershipLost && !persistenceFailure) {
+        persist(terminal);
+      }
       finalize(runError);
       await persistenceQueue;
+      // Terminal events have reached the client. Keep renewing this run's lease until any
+      // background memory work settles so another replica cannot delete the thread underneath it.
+      if (!active.ownershipLost && !persistenceFailure) {
+        try {
+          await this.settleThread?.(request.input.threadId);
+        } catch (error) {
+          this.logFailure("settle", error);
+        }
+      }
       const status = statusAfter(events, active.stopRequested);
       if (!active.ownershipLost && !persistenceFailure) {
         try {
           const finished = await this.store.finishRun({
             runRecordId: record.id,
             ownerToken: record.ownerToken,
-            expectedStatus: "running",
+            expectedStatus: "finalizing",
             status,
           });
           if (!finished) throw new Error("AG-UI run ownership was lost.");
@@ -498,6 +899,7 @@ export class PostgresAgentRunner extends AgentRunner {
 
       subject.complete();
     } finally {
+      clearPendingText();
       if (active.heartbeatTimer) clearTimeout(active.heartbeatTimer);
       if (this.activeRuns.get(request.threadId) === active) {
         this.activeRuns.delete(request.threadId);
@@ -560,17 +962,18 @@ export class PostgresAgentRunner extends AgentRunner {
     try {
       const stored = await this.store.loadRunEvents(claimed.id);
       const events = stored.map((row) => row.event);
-      // The recovery finalizer adds a synthetic error to unterminated runs.
-      const status = statusAfter(events);
+      // The recovery finalizer adds a synthetic error to unterminated runs unless stop was requested.
+      const status = statusAfter(events, claimed.stopRequested);
       let sequence = (stored.at(-1)?.sequence ?? -1) + 1;
       for (const event of finalizeRunEvents(events, {
-        interruptionMessage: INTERRUPTED_RUN_MESSAGE,
+        stopRequested: claimed.stopRequested,
+        ...(!claimed.stopRequested ? { interruptionMessage: INTERRUPTED_RUN_MESSAGE } : {}),
       })) {
         const appended = await this.store.appendEvent({
           runRecordId: claimed.id,
           ownerToken: claimed.ownerToken,
           sequence: sequence++,
-          event,
+          event: publicRunEvent(event, claimed.runId),
         });
         if (!appended) throw new Error("Expired AG-UI run ownership was lost.");
       }

@@ -23,8 +23,33 @@ export class UploadRefused extends Error {
 
 /** An upload never confirmed within this long is deleted (and stops counting against the quota). */
 const UNCONFIRMED_SECONDS = 3_600;
+export const CONFIRMED_DRAFT_MINUTES = 60;
 
 type Executor = Pick<typeof db, "update">;
+
+/**
+ * A confirmation can outlive a cancelled or rejected submission. Each product supplies
+ * its reference query, correlated with stored_object.id, and locks the object on bind.
+ */
+export async function releaseExpiredDrafts(
+  database: typeof db, purpose: UserStoragePurpose, references: ReturnType<typeof sql>, batch = 200,
+) {
+  return database.transaction(async (tx) => {
+    const { rows } = await tx.execute<{ id: string }>(sql`
+      SELECT id FROM public.stored_object
+       WHERE purpose = ${purpose.name} AND user_id IS NOT NULL AND released_at IS NULL
+         AND confirmed_at < CURRENT_TIMESTAMP - ${CONFIRMED_DRAFT_MINUTES}::int * INTERVAL '1 minute'
+         AND NOT EXISTS (${references})
+       ORDER BY id LIMIT ${batch} FOR UPDATE SKIP LOCKED`);
+    if (!rows.length) return 0;
+    // A writer could have committed a reference just as the first statement took
+    // its lock. Recheck in a fresh snapshot before releasing quota and bytes.
+    const released = await tx.update(storedObject).set({ releasedAt: sql`CURRENT_TIMESTAMP` })
+      .where(and(inArray(storedObject.id, rows.map(({ id }) => id)), sql`NOT EXISTS (${references})`))
+      .returning({ id: storedObject.id });
+    return released.length;
+  });
+}
 
 /**
  * Uploads that belong to a signed-in user (docs/object-storage.md): reserve a
@@ -79,31 +104,78 @@ export function createUserObjectStore(database: typeof db, storage: ObjectStorag
     /** Checks the uploaded bytes once; `null` when the object is not this user's, is gone, or is not what was reserved. */
     async confirm(userId: string, purpose: UserStoragePurpose, id: string) {
       if (!storage) return null;
-      const [row] = await database.select().from(storedObject).where(and(
+      const available = and(
         eq(storedObject.id, id),
         eq(storedObject.userId, userId),
         eq(storedObject.purpose, purpose.name),
         isNull(storedObject.releasedAt),
-      ));
+      );
+      const [row] = await database.select().from(storedObject).where(available);
       if (!row) return null;
       if (!row.confirmedAt) {
         if (!await storedAsReserved(storage, purpose, row.objectKey, row)) return null;
-        await database.update(storedObject).set({ confirmedAt: now() }).where(eq(storedObject.id, id));
+        // Storage I/O may outlast the reservation. Keep the first confirmation timestamp
+        // if two requests verified the same upload and reject a concurrent release.
+        const [confirmed] = await database.update(storedObject)
+          .set({ confirmedAt: sql`coalesce(${storedObject.confirmedAt}, ${now().toISOString()}::timestamptz)` })
+          .where(available).returning({ id: storedObject.id });
+        if (!confirmed) return null;
       }
       return { id: row.id, contentType: row.contentType, byteLength: row.byteLength };
     },
 
     /** A short-lived link to a confirmed object of this user's, or `null`. */
     async viewUrl(userId: string, purpose: UserStoragePurpose, id: string) {
+      const descriptor = await this.view(userId, purpose, id);
+      return descriptor?.url ?? null;
+    },
+
+    /** A short-lived link plus verified storage metadata for a confirmed object of this user's, or `null`. */
+    async view(userId: string, purpose: UserStoragePurpose, id: string) {
       if (!storage) return null;
-      const [row] = await database.select({ objectKey: storedObject.objectKey }).from(storedObject).where(and(
+      const [row] = await database.select({
+        objectKey: storedObject.objectKey,
+        contentType: storedObject.contentType,
+        byteLength: storedObject.byteLength,
+      }).from(storedObject).where(and(
         eq(storedObject.id, id),
         eq(storedObject.userId, userId),
         eq(storedObject.purpose, purpose.name),
         isNotNull(storedObject.confirmedAt),
         isNull(storedObject.releasedAt),
       ));
-      return row ? storage.presignDownload(row.objectKey, purpose.viewSeconds) : null;
+      if (!row) return null;
+      return {
+        url: await storage.presignDownload(row.objectKey, purpose.viewSeconds),
+        contentType: row.contentType,
+        byteLength: row.byteLength,
+      };
+    },
+
+    /** Reads full bytes of a confirmed object belonging to this user and purpose, or `null`. */
+    async read(userId: string, purpose: UserStoragePurpose, id: string) {
+      if (!storage) return null;
+      const [row] = await database.select({
+        id: storedObject.id,
+        objectKey: storedObject.objectKey,
+        contentType: storedObject.contentType,
+        byteLength: storedObject.byteLength,
+      }).from(storedObject).where(and(
+        eq(storedObject.id, id),
+        eq(storedObject.userId, userId),
+        eq(storedObject.purpose, purpose.name),
+        isNotNull(storedObject.confirmedAt),
+        isNull(storedObject.releasedAt),
+      ));
+      if (!row) return null;
+      const stored = await storage.read(row.objectKey);
+      if (!stored) return null;
+      return {
+        id: row.id,
+        bytes: stored.bytes,
+        contentType: row.contentType,
+        byteLength: row.byteLength,
+      };
     },
 
     /** Marks objects for deletion; pass the caller's transaction so the release commits with whatever stopped using them. */
@@ -111,6 +183,20 @@ export function createUserObjectStore(database: typeof db, storage: ObjectStorag
       if (ids.length === 0) return;
       await executor.update(storedObject).set({ releasedAt: now() })
         .where(and(inArray(storedObject.id, ids), isNull(storedObject.releasedAt)));
+    },
+
+    /** Marks only objects owned by `userId` under `purpose` for deletion; ignores foreign or already-released IDs. */
+    async releaseOwned(userId: string, purpose: UserStoragePurpose, ids: string[], executor: Executor = database) {
+      if (ids.length === 0) return 0;
+      const released = await executor.update(storedObject).set({ releasedAt: now() })
+        .where(and(
+          inArray(storedObject.id, ids),
+          eq(storedObject.userId, userId),
+          eq(storedObject.purpose, purpose.name),
+          isNull(storedObject.releasedAt),
+        ))
+        .returning({ id: storedObject.id });
+      return released.length;
     },
 
     /**
@@ -121,14 +207,20 @@ export function createUserObjectStore(database: typeof db, storage: ObjectStorag
     async purge(batch = 200) {
       if (!storage) return { deleted: 0, failed: 0 };
       const unconfirmedBefore = new Date(now().getTime() - UNCONFIRMED_SECONDS * 1_000);
-      const due = await database.select({ id: storedObject.id, objectKey: storedObject.objectKey })
-        .from(storedObject)
-        .where(or(
-          isNotNull(storedObject.releasedAt),
-          isNull(storedObject.userId),
-          and(isNull(storedObject.confirmedAt), lt(storedObject.createdAt, unconfirmedBefore)),
-        ))
-        .limit(batch);
+      // Claim the objects under the same row lock used by confirmation. Commit before
+      // contacting storage so neither a late confirmation nor a failed delete revives them.
+      const due = await database.transaction(async (tx) => {
+        const rows = await tx.select({ id: storedObject.id, objectKey: storedObject.objectKey })
+          .from(storedObject)
+          .where(or(
+            isNotNull(storedObject.releasedAt),
+            isNull(storedObject.userId),
+            and(isNull(storedObject.confirmedAt), lt(storedObject.createdAt, unconfirmedBefore)),
+          ))
+          .orderBy(storedObject.id).limit(batch).for("update", { skipLocked: true });
+        await this.release(rows.map(({ id }) => id), tx);
+        return rows;
+      });
       let deleted = 0;
       let failed = 0;
       for (const row of due) {

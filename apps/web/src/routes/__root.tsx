@@ -88,7 +88,7 @@ export const Route = createRootRouteWithContext<RouterAppContext>()({
     return {
       meta: [
         { charSet: "utf-8" },
-        { name: "viewport", content: "width=device-width, initial-scale=1" },
+        { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
         { name: "application-name", content: env.VITE_BRAND_NAME },
         { name: "color-scheme", content: "light dark" },
         { name: "theme-color", content: "#f7f9fc", media: "(prefers-color-scheme: light)" },
@@ -145,7 +145,10 @@ function RootDocument() {
           <AnalyticsLifecycle />
           <ShellOutlet />
           <AnalyticsConsentBanner />
-          <Toaster richColors />
+          <Toaster
+            richColors
+            mobileOffset={{ bottom: "calc(5.25rem + env(safe-area-inset-bottom))" }}
+          />
         </ThemeProvider>
         {import.meta.env.DEV ? (
           <>

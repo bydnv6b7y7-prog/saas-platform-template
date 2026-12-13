@@ -27,6 +27,7 @@
 | Stripe 订阅 | `STRIPE_SECRET_KEY`、`STRIPE_WEBHOOK_SECRET`、`STRIPE_PRICE_PRO_MONTHLY`、`STRIPE_PRICE_PRO_YEARLY` | [订阅](./subscriptions.zh-CN.md)；本地 `bun run dev:stripe` 转发 webhook |
 | 对象存储（R2） | `R2_ENDPOINT`、`R2_BUCKET`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`（`R2_REGION`）；浏览器直传再跑 `bun run storage:cors` | [对象存储](./object-storage.zh-CN.md) |
 | PostHog | `POSTHOG_PROJECT_TOKEN`（服务端）、`VITE_POSTHOG_PROJECT_TOKEN`（浏览器） | [分析](./analytics.zh-CN.md) |
+| Admin 报表 | `STRIPE_REPORT_ACCOUNT_ID`、`APPLE_REPORT_VENDOR` 和 `APPLE_REPORT_PRODUCTS`、PostHog 查询和删除凭据。Apple 自动下载密钥仅注入作业 | [配置与验证](./admin-implementation.zh-CN.md) |
 | Google / GitHub / Apple 登录 | `GOOGLE_*`、`GITHUB_*`、`APPLE_*` | [原生与 Web 登录](./native-ios-auth.zh-CN.md) |
 | App Store 内购 | `APP_STORE_ISSUER_ID`、`APP_STORE_KEY_ID`、`APP_STORE_PRIVATE_KEY_BASE64`、`APP_STORE_ENVIRONMENTS` | [App Store 内购](./app-store-subscriptions.zh-CN.md) |
 

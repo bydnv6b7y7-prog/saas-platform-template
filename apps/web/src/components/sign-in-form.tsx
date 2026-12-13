@@ -98,7 +98,7 @@ export default function SignInForm({
                 return;
               }
               navigate({
-                to: redirectTo ?? productHome.to,
+                href: redirectTo ?? productHome.to,
               });
               toast.success("Welcome back");
             },

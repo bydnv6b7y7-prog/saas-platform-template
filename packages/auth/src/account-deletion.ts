@@ -1,16 +1,23 @@
 import type { BetterAuthPlugin } from "better-auth";
 import { deleteSessionCookie } from "better-auth/cookies";
-import { APIError, createAuthEndpoint, sessionMiddleware } from "better-auth/api";
-import { and, eq, inArray, isNotNull } from "drizzle-orm";
+import { APIError, createAuthEndpoint, sensitiveSessionMiddleware } from "better-auth/api";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 
+import { adminAuditLog } from "@northwind/db/schema/admin-audit";
+import { cleanupReview } from "@northwind/db/schema/admin-reporting";
+import { adminAccess, lockAdminPair, type AdminUserAuditEntry } from "./admin";
+import { pausePersonalAnalytics, releaseAnalyticsPause } from "./analytics";
 import { db } from "@northwind/db";
-import { subscription, user, verification } from "@northwind/db/schema/auth";
+import { session, subscription, user, verification } from "@northwind/db/schema/auth";
 import { usageBuckets } from "@northwind/db/schema/usage";
-import type { PostHogDeletionConfiguration } from "@northwind/env/posthog";
+import { deletionReceipt } from "./admin-user-contract";
+import type { DeletePerson } from "./posthog-deletion";
+export { createPostHogPersonDeleter } from "./posthog-deletion";
 
 import type { SendEmail } from "./email";
+import { cancellationKey, checkoutProof, openCheckoutReference } from "./stripe-deletion";
 import type { StripeBillingService } from "./stripe-billing";
 import { BRAND_NAME, IDENTIFIER_PREFIX } from "@northwind/env/brand";
 
@@ -26,6 +33,7 @@ export type DeletedAccountFacts = {
   stripeCancelled: string[];
   stripeCancelFailures: string[];
   posthogDeletionRequested: boolean;
+  posthogState: "unconfigured" | "failed" | "queued" | "unmatched";
   conversationCleanup: "done" | "skipped" | "failed";
   emailSent: boolean;
 };
@@ -34,13 +42,14 @@ export type AccountDeletionDeps = {
   stripe: Pick<StripeBillingService, "configured" | "cancelSubscriptionAtPeriodEnd">;
   sendEmail: SendEmail | null;
   secret: string;
-  deletePostHogPerson: ((distinctId: string) => Promise<void>) | null;
+  posthogProject?: string;
+  deletePostHogPerson: DeletePerson | null;
   /** Overrides the shared database client (isolated test databases). */
   db?: AccountDeletionDatabase;
 };
 
 export type AccountDeletionService = {
-  deleteUserAccount: (userId: string) => Promise<DeletedAccountFacts>;
+  deleteUserAccount: (userId: string, audit?: AdminUserAuditEntry, sessionId?: string) => Promise<DeletedAccountFacts>;
   plugin: BetterAuthPlugin;
 };
 
@@ -50,7 +59,7 @@ export type AccountDeletionService = {
  */
 export type AccountDeletionDatabase = Pick<
   typeof db,
-  "select" | "delete" | "transaction"
+  "select" | "delete" | "transaction" | "update"
 >;
 
 class AccountDeletionError extends Error {
@@ -91,7 +100,7 @@ export function verificationIdentifiersForEmail(email: string): string[] {
   ];
 }
 
-const ACTIVE_STRIPE_STATUSES = ["active", "trialing", "past_due"] as const;
+const ACTIVE_STRIPE_STATUSES = ["active", "trialing", "past_due", "incomplete", "unpaid", "paused"] as const;
 
 function log(
   level: "info" | "warn" | "error",
@@ -104,130 +113,135 @@ function log(
   else console.info(line);
 }
 
-export function createPostHogPersonDeleter(
-  configuration: Extract<PostHogDeletionConfiguration, { configured: true }>,
-  request: (url: string, init: RequestInit) => Promise<Response> = globalThis.fetch,
-): (distinctId: string) => Promise<void> {
-  return async (distinctId) => {
-    const response = await request(
-      `${configuration.host}/api/environments/${configuration.projectId}/persons/bulk/delete/`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${configuration.personalApiKey}`,
-          "Content-Type": "application/json",
-        },
-        redirect: "error",
-        signal: AbortSignal.timeout(10_000),
-        body: JSON.stringify({
-          distinct_ids: [distinctId],
-          delete_events: true,
-          delete_recordings: false,
-        }),
-      },
-    );
-    if (!response.ok) {
-      throw new Error(`PostHog person deletion failed with ${response.status}`);
-    }
-  };
-}
-
-function deletionEmail(email: string) {
+function deletionEmail(email: string, facts: DeletedAccountFacts) {
   const subject = `Your ${BRAND_NAME} account has been deleted`;
-  const text = `Your ${BRAND_NAME} account (${email}) has been deleted, along with your profile, sign-in credentials, sessions, assistant conversation history, saved validations, private queries, share links, and usage counters.\n\nBilling records we must keep for finance and compliance are retained in anonymized form.\n\nIf you paid with a card, your subscription has been cancelled at the end of the current billing period and will not renew. If you subscribed on iPhone or iPad, Apple manages that subscription — cancel it in App Store > Subscriptions; we cannot cancel it for you.\n\nIf you did not request this deletion, contact support immediately.`;
-  const html = `<h1>Your account has been deleted</h1><p>Your ${BRAND_NAME} account (<strong>${email}</strong>) has been deleted, along with your profile, sign-in credentials, sessions, assistant conversation history, saved validations, private queries, share links, and usage counters.</p><p>Billing records we must keep for finance and compliance are retained in anonymized form.</p><p><strong>Card subscriptions:</strong> cancelled at the end of the current billing period; they will not renew.</p><p><strong>iPhone/iPad subscriptions:</strong> Apple manages those — cancel them in App Store &gt; Subscriptions; we cannot cancel them for you.</p><p>If you did not request this deletion, contact support immediately.</p>`;
-  return { to: email, subject, text, html };
+  const paragraphs = [
+    subject,
+    "Sign-in credentials and sessions were removed. Required billing records are retained.",
+    facts.stripeCancelled.length ? `Card subscriptions scheduled to stop at period end — ${facts.stripeCancelled.length}.` : "",
+    facts.stripeCancelFailures.length ? "Some card cancellations could not be confirmed. Contact support to prevent further renewals." : "",
+    "If you subscribed through Apple, manage that subscription in the App Store to stop renewals.",
+    "Contact support immediately if you did not request this deletion.",
+  ].filter(Boolean);
+  return { to: email, subject, text: paragraphs.join("\n\n"), html: paragraphs.map((line) => `<p>${line}</p>`).join("") };
 }
 
 export function createAccountDeletion(deps: AccountDeletionDeps): AccountDeletionService {
   const database = deps.db ?? db;
 
-  async function deleteUserAccount(userId: string): Promise<DeletedAccountFacts> {
-    const [account] = await database
-      .select({ id: user.id, email: user.email })
-      .from(user)
-      .where(eq(user.id, userId));
-    if (!account) throw new AccountDeletionError(userId);
+  async function deleteUserAccount(userId: string, audit?: AdminUserAuditEntry, sessionId?: string, confirmedEmail?: string): Promise<DeletedAccountFacts> {
+    await pausePersonalAnalytics(userId);
+    try {
+      return await removeAccount(userId, audit, sessionId, confirmedEmail);
+    } finally {
+      releaseAnalyticsPause(userId);
+    }
+  }
 
+  async function removeAccount(userId: string, audit?: AdminUserAuditEntry, sessionId?: string, confirmedEmail?: string): Promise<DeletedAccountFacts> {
     const facts: DeletedAccountFacts = {
-      userId,
-      stripeCancelled: [],
-      stripeCancelFailures: [],
-      posthogDeletionRequested: false,
-      conversationCleanup: "skipped",
-      emailSent: false,
+      userId, stripeCancelled: [], stripeCancelFailures: [],
+      posthogDeletionRequested: false, posthogState: "unconfigured",
+      conversationCleanup: "skipped", emailSent: false,
     };
-
-    // 1. Stripe: cancel active card subscriptions at period end, best-effort.
-    if (deps.stripe.configured) {
-      const activeSubscriptions = await database
-        .select({ stripeSubscriptionId: subscription.stripeSubscriptionId })
-        .from(subscription)
-        .where(
-          and(
-            eq(subscription.referenceId, userId),
-            isNotNull(subscription.stripeSubscriptionId),
-            eq(subscription.cancelAtPeriodEnd, false),
-            inArray(subscription.status, [...ACTIVE_STRIPE_STATUSES]),
-          ),
-        );
-      for (const { stripeSubscriptionId } of activeSubscriptions) {
-        try {
-          await deps.stripe.cancelSubscriptionAtPeriodEnd(stripeSubscriptionId!);
-          facts.stripeCancelled.push(stripeSubscriptionId!);
-        } catch (error) {
-          // Never block deletion; the ledger row is retained for reconciliation.
-          facts.stripeCancelFailures.push(stripeSubscriptionId!);
-          log("error", "account_deletion.stripe_cancel_failed", {
-            error: { errorName: error instanceof Error ? error.name : "UnknownError" },
-          });
-        }
+    const hooks = conversationHooks;
+    // Commit all local state and minimal recovery references together. No Stripe
+    // call or irreversible history cleanup is allowed before this commit.
+    const { email, tasks } = await database.transaction(async (tx) => {
+      const pair = await lockAdminPair(tx, audit?.actorId ?? userId, userId, sessionId);
+      if (!pair) throw new AccountDeletionError(userId);
+      const { actor, target } = pair;
+      if (audit && (audit.resourceId !== userId || audit.action !== "delete" ||
+        !adminAccess.targetPermissions(actor, target).delete)) {
+        throw new APIError("FORBIDDEN", { message: "Access changed. Refresh and try again." });
       }
-    }
-
-    // 2. Assistant conversation history, best-effort (hook registered by the server).
-    if (conversationHooks) {
-      try {
-        await conversationHooks.deleteConversationHistory(userId);
-        facts.conversationCleanup = "done";
-      } catch (error) {
-        facts.conversationCleanup = "failed";
-        log("error", "account_deletion.conversation_cleanup_failed", {
-          error: { errorName: error instanceof Error ? error.name : "UnknownError" },
+      if (confirmedEmail && confirmedEmail !== target.email.toLowerCase()) {
+        throw new APIError("BAD_REQUEST", { message: "The email you entered does not match this account." });
+      }
+      const subscriptions = await tx.select({
+        local: subscription.id, id: subscription.stripeSubscriptionId, status: subscription.status,
+        customer: subscription.stripeCustomerId, stopping: subscription.cancelAtPeriodEnd,
+      }).from(subscription).where(eq(subscription.referenceId, userId)).for("update");
+      const tasks: (typeof cleanupReview.$inferInsert & { id: string })[] = [];
+      for (const row of subscriptions) {
+        const reference = !row.id || row.status === "incomplete" ? openCheckoutReference(row.local) : row.id;
+        const proof = row.customer ? checkoutProof(row.local, userId, row.customer) : null;
+        const needsStop = !row.stopping && ACTIVE_STRIPE_STATUSES.some((status) => row.status === status);
+        if (!needsStop && !proof) continue;
+        tasks.push({ id: crypto.randomUUID(), service: "stripe",
+          state: needsStop ? "pending" : "verified", reference: needsStop ? reference : "",
+          resolvedAt: needsStop ? null : new Date(), checkoutProof: proof,
+          cancellationKey: row.id && !reference.startsWith("checkout:") ? cancellationKey(row.id) : null,
         });
       }
-    } else {
-      log("warn", "account_deletion.conversation_hook_missing");
-    }
-
-    // 3. PostHog person, best-effort.
-    if (deps.deletePostHogPerson) {
-      try {
-        await deps.deletePostHogPerson(userId);
-        facts.posthogDeletionRequested = true;
-      } catch (error) {
-        log("error", "account_deletion.posthog_deletion_failed", {
-          error: { errorName: error instanceof Error ? error.name : "UnknownError" },
-        });
-      }
-    }
-
-    // 4. Database: the only atomic commit point.
-    await database.transaction(async (tx) => {
-      await tx
-        .delete(verification)
-        .where(inArray(verification.identifier, verificationIdentifiersForEmail(account.email)));
-      await tx
-        .delete(usageBuckets)
-        .where(eq(usageBuckets.subjectHash, usageSubjectHash(userId, deps.secret)));
-      const deleted = await tx.delete(user).where(eq(user.id, userId)).returning({ id: user.id });
-      if (deleted.length === 0) throw new AccountDeletionError(userId);
+      if (hooks) tasks.push({ id: crypto.randomUUID(), service: "assistant", state: "pending", reference: userId });
+      if (deps.deletePostHogPerson) tasks.push({ id: crypto.randomUUID(), service: "posthog", state: "pending", reference: userId, project: deps.posthogProject });
+      if (tasks.length) await tx.insert(cleanupReview).values(tasks);
+      await tx.delete(verification).where(inArray(verification.identifier, verificationIdentifiersForEmail(target.email)));
+      await tx.delete(usageBuckets).where(eq(usageBuckets.subjectHash, usageSubjectHash(userId, deps.secret)));
+      await tx.delete(session).where(eq(session.impersonatedBy, userId));
+      await tx.delete(user).where(eq(user.id, userId));
+      if (audit) await tx.insert(adminAuditLog).values({
+        ...audit, id: crypto.randomUUID(), metadata: { outcome: "succeeded" },
+        before: { role: target.role, emailVerified: target.emailVerified, banned: target.banned },
+      });
+      return { email: target.email, tasks };
     });
 
-    // 5. Confirmation email, best-effort, after the account is really gone.
+    for (const task of tasks) {
+      if (task.resolvedAt) continue;
+      if (task.service === "stripe" && task.reference.startsWith("checkout:")) {
+        // No provider subscription to stop yet. A later signed event will reconcile this task.
+        facts.stripeCancelFailures.push(task.reference);
+        continue;
+      }
+      let state: typeof cleanupReview.$inferSelect.state = "failed";
+      try {
+        if (task.service === "stripe") {
+          if (!deps.stripe.configured) throw new Error("Billing unavailable");
+          await deps.stripe.cancelSubscriptionAtPeriodEnd(task.reference);
+          facts.stripeCancelled.push(task.reference);
+          state = "verified";
+        } else if (task.service === "assistant" && hooks) {
+          await hooks.deleteConversationHistory(userId);
+          facts.conversationCleanup = "done";
+          state = "verified";
+        } else if (task.service === "posthog" && deps.deletePostHogPerson) {
+          state = await deps.deletePostHogPerson(userId, async (personUuid) => {
+            await database.update(cleanupReview).set({ personUuid }).where(eq(cleanupReview.id, task.id));
+          });
+          facts.posthogState = state;
+          facts.posthogDeletionRequested = state === "queued";
+        }
+      } catch (error) {
+        if (task.service === "stripe") facts.stripeCancelFailures.push(task.reference);
+        if (task.service === "assistant") facts.conversationCleanup = "failed";
+        if (task.service === "posthog") facts.posthogState = "failed";
+        log("error", "account_deletion.cleanup_failed", {
+          service: task.service, error: { errorName: error instanceof Error ? error.name : "UnknownError" },
+        });
+      }
+      // A crash or failed state update leaves a pending task for reconciliation.
+      await database.update(cleanupReview).set(state === "verified"
+        ? { state, reference: "", resolvedAt: new Date() } : { state })
+        .where(and(eq(cleanupReview.id, task.id), isNull(cleanupReview.resolvedAt)))
+        .catch(() => log("error", "account_deletion.unconfirmed_task_update", { service: task.service }));
+    }
+    if (audit && tasks.length) {
+      await database.transaction(async (tx) => {
+        await tx.insert(adminAuditLog).values({
+          id: crypto.randomUUID(), actorId: audit.actorId, resourceId: userId,
+          resourceType: "user", action: "deletion_cleanup",
+          metadata: { scheduled: facts.stripeCancelled.length, unconfirmed: facts.stripeCancelFailures.length,
+            posthog: facts.posthogState, assistant: facts.conversationCleanup },
+        });
+      }).catch(() => log("error", "account_deletion.unconfirmed_cleanup_audit"));
+    }
+
+    // Confirmation email, best-effort, after the account is really gone.
     if (deps.sendEmail) {
       try {
-        await deps.sendEmail(deletionEmail(account.email));
+        await deps.sendEmail(deletionEmail(email, facts));
         facts.emailSent = true;
       } catch {
         log("error", "account_deletion.email_send_failed");
@@ -237,7 +251,7 @@ export function createAccountDeletion(deps: AccountDeletionDeps): AccountDeletio
     log("info", "account_deletion.completed", {
       stripeCancelled: facts.stripeCancelled.length,
       stripeCancelFailures: facts.stripeCancelFailures.length,
-      posthogDeletionRequested: facts.posthogDeletionRequested,
+      posthogState: facts.posthogState,
       conversationCleanup: facts.conversationCleanup,
       emailSent: facts.emailSent,
     });
@@ -259,18 +273,22 @@ export function createAccountDeletion(deps: AccountDeletionDeps): AccountDeletio
               email: z.string().trim().toLowerCase().pipe(z.email().max(254)),
             })
             .strict(),
-          use: [sessionMiddleware],
+          use: [sensitiveSessionMiddleware],
         },
         async (ctx) => {
           ctx.setHeader("Cache-Control", "no-store");
+          if ((ctx.context.session.session as { impersonatedBy?: string }).impersonatedBy) {
+            throw new APIError("FORBIDDEN", { message: "Exit impersonation before deleting an account." });
+          }
           if (ctx.body.email !== ctx.context.session.user.email.toLowerCase()) {
             throw new APIError("BAD_REQUEST", {
               code: "EMAIL_CONFIRMATION_MISMATCH",
               message: "The email you entered does not match this account.",
             });
           }
+          let facts: DeletedAccountFacts;
           try {
-            await deleteUserAccount(ctx.context.session.user.id);
+            facts = await deleteUserAccount(ctx.context.session.user.id, undefined, ctx.context.session.session.id, ctx.body.email);
           } catch (error) {
             if (error instanceof AccountDeletionError) {
               throw new APIError("NOT_FOUND", {
@@ -281,7 +299,7 @@ export function createAccountDeletion(deps: AccountDeletionDeps): AccountDeletio
             throw error;
           }
           deleteSessionCookie(ctx);
-          return ctx.json({ success: true });
+          return ctx.json(deletionReceipt(facts));
         },
       ),
     },

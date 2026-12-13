@@ -7,6 +7,7 @@
  *   bun run deploy:github --apply    # set it with the authenticated gh CLI
  */
 import dotenv from "dotenv";
+import { productWorker } from "@northwind/product/deployment-worker";
 
 import { parseDeployPolicy } from "./deploy-config";
 
@@ -40,7 +41,8 @@ export const VARIABLES: Record<string, string> = {
 };
 const REQUIRED = [
   "DOKPLOY_URL", "DOKPLOY_API_KEY", "DOKPLOY_MIGRATION_APPLICATION_ID", "DOKPLOY_SERVER_APPLICATION_ID",
-  "DOKPLOY_WEB_APPLICATION_ID", "DOCKER_REGISTRY_USERNAME", "DOCKER_REGISTRY_PASSWORD", "VITE_SERVER_URL",
+  "DOKPLOY_WEB_APPLICATION_ID", ...(productWorker ? ["DOKPLOY_WORKER_APPLICATION_ID"] : []),
+  "DOCKER_REGISTRY_USERNAME", "DOCKER_REGISTRY_PASSWORD", "VITE_SERVER_URL",
   "VITE_WEB_URL", "DOCKER_IMAGE_NAMESPACE", "PRODUCTION_BRAND_NAME",
 ];
 
