@@ -11,6 +11,10 @@ export type VerifiedTransaction = SubscriptionKey & {
   expiresAt: number | null;
   revokedAt: number | null;
   isUpgraded: boolean;
+  purchaseAt?: number | null;
+  priceMilli?: number | null;
+  currency?: string | null;
+  purchaseReason?: "PURCHASE" | "RENEWAL" | null;
 };
 export type VerifiedSubscription = VerifiedTransaction & {
   status: number;
@@ -143,5 +147,6 @@ export type AppStoreServiceOptions = {
   gateway: AppleGateway;
   reverifyIntervalMs?: number;
   reconcileIntervalMs?: number;
+  onVerifiedTransaction?: (transaction: VerifiedTransaction, origin: "sync" | "restore" | "notification") => Promise<void>;
   onEvent?: (event: AppStoreEvent) => void;
 };

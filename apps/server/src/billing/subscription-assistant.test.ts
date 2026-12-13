@@ -28,6 +28,12 @@ describe("authenticated subscription assistant dispatch", () => {
     expect(await checkSubscriptionRun(request(), "u", free, billing(true, false))).toBeNull();
     expect(await checkSubscriptionRun(request(), "u", access, billing(false))).toBeNull();
   });
+  test("Apple Pro never creates a grant or bypasses an existing Stripe allowance", async () => {
+    const apple: AssistantAccess = { ...access, accessSource: "apple" };
+    expect(await checkSubscriptionRun(request(), "u", apple, billing(true, false))).toBeNull();
+    expect(await checkSubscriptionRun(request(), "u", apple, billing(true, true, "0"))).toHaveProperty("status", 402);
+    expect(await checkSubscriptionRun(request(), "u", apple, billing(true, true))).toMatchObject({ userId: "u", quote });
+  });
   test("the paid execution key is scoped to the signed-in owner, thread and AG-UI run", async () => {
     const meter = await checkSubscriptionRun(request(), "u", access, billing());
     expect(meter).toEqual(await checkSubscriptionRun(request(), "u", access, billing()));

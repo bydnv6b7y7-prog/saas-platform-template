@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { chromium, type Page } from "playwright";
 
+import { checkAdminGrowthRetry, checkAdminPages, checkAdminRevenue, checkAdminRoles } from "./admin";
 import { verifyPrepaidWalletUi } from "./prepaid-wallet-ui";
 import type { MockModelRule } from "./mock-llm";
 
@@ -20,6 +21,7 @@ export type ProductE2EContext = {
 export type ProductE2E = {
   modelRules: readonly MockModelRule[];
   pages: readonly string[];
+  adminSteps?: readonly { name: string; run: (context: ProductE2EContext) => Promise<string | void> }[];
   steps: readonly { name: string; run: (context: ProductE2EContext) => Promise<string | void> }[];
 };
 
@@ -130,7 +132,7 @@ export async function runGoldenPath(config: GoldenPathConfig): Promise<StepResul
     await page.locator("#sign-up-password").fill(password);
     await page.getByRole("button", { name: "Create account" }).click();
     await page.locator("#email-verification-code").waitFor();
-    const code = await readCode(config.mailpitUrl, email);
+    const code = await readMail(config.mailpitUrl, email, /\b(\d{6})\b/);
     await page.locator("#email-verification-code").fill(code);
     await page.getByRole("button", { name: "Verify and continue" }).click();
     await page.waitForURL((url) => !url.pathname.startsWith("/login"), { timeout: 20_000 });
@@ -140,8 +142,13 @@ export async function runGoldenPath(config: GoldenPathConfig): Promise<StepResul
     return `account ${email}`;
   });
 
+  const signedIn = !failed();
   await step("assistant answers through the configured model", async () => {
+    const ready = page.waitForResponse((response) => response.url().includes("/api/copilotkit/") &&
+      response.request().method() === "GET" && response.ok());
     await openAssistant(page);
+    await ready;
+    const before = config.modelRequests();
     const input = page.getByRole("textbox").last();
     // The composer accepts input before it is wired to the run; a sent message clears it.
     for (let attempt = 0; attempt < 5; attempt++) {
@@ -150,7 +157,6 @@ export async function runGoldenPath(config: GoldenPathConfig): Promise<StepResul
       if (await input.inputValue().then((value) => value === "", () => false)) break;
       await page.waitForTimeout(1_000);
     }
-    const before = config.modelRequests();
     await page.getByText("E2E reply: hello from the golden path").first().waitFor({ timeout: 45_000 });
     if (config.modelRequests() <= before) throw new Error("the reply was shown without a model request");
     return `${config.modelRequests() - before} model request(s)`;
@@ -163,11 +169,16 @@ export async function runGoldenPath(config: GoldenPathConfig): Promise<StepResul
 
   await step("prepaid text wallet shows a purchase, usage and refund from API receipts", () => verifyPrepaidWalletUi(page), failed() ? "earlier step failed" : undefined);
 
-  await step("signed-in pages have no serious accessibility violations", async () => {
+  const checkAccessibility = async (paths: string[]) => {
     const axe = readFileSync(new URL("../../node_modules/axe-core/axe.min.js", import.meta.url), "utf8");
     const problems: string[] = [];
-    for (const path of ["/", "/pricing", "/account/billing", ...config.product.pages]) {
-      await page.goto(path);
+    for (const path of paths) {
+      if (path.startsWith("/admin/") && new URL(page.url()).pathname.startsWith("/admin")) {
+        await page.locator('nav[aria-label="Administration"] a[href="' + path + '"]:visible').click();
+        await page.waitForURL((url) => url.pathname === path);
+      } else {
+        await page.goto(path);
+      }
       await page.locator("h1").first().waitFor();
       await page.addScriptTag({ content: axe });
       const violations = await page.evaluate(async () => {
@@ -179,7 +190,10 @@ export async function runGoldenPath(config: GoldenPathConfig): Promise<StepResul
       if (violations.length) problems.push(`${path}: ${violations.join(", ")}`);
     }
     if (problems.length) throw new Error(problems.join("; "));
-  }, failed() ? "earlier step failed" : undefined);
+  };
+  await step("signed-in pages have no serious accessibility violations",
+    () => checkAccessibility(["/", "/pricing", "/account/billing", ...config.product.pages]),
+    failed() ? "earlier step failed" : undefined);
 
   await step("Stripe Checkout with a test card activates Pro", async () => {
     await page.goto("/pricing");
@@ -234,8 +248,11 @@ export async function runGoldenPath(config: GoldenPathConfig): Promise<StepResul
     if (submit.status >= 300) throw new Error(`feedback returned ${submit.status}: ${await submit.text()}`);
   });
 
+  const feedbackUploaded = results.at(-1)?.status === "passed";
+  let adminReady = false;
   await step("administrator sees the feedback and its screenshot", async () => {
     await config.promoteToAdmin(email);
+    adminReady = true;
     await page.goto("/admin/feedback");
     await page.getByText(feedbackMessage).first().click();
     const image = page.locator("img[src*='X-Amz-Signature'], img[src*='x-amz-signature']").first();
@@ -244,7 +261,38 @@ export async function runGoldenPath(config: GoldenPathConfig): Promise<StepResul
     await page.waitForFunction((element) => (element as unknown as { complete: boolean }).complete, await image.elementHandle());
     const width = await image.evaluate((element) => (element as unknown as { naturalWidth: number }).naturalWidth);
     if (!width) throw new Error("the screenshot did not render in the browser");
-  }, failed() ? "earlier step failed" : undefined);
+    const id = new URL(page.url()).searchParams.get("id");
+    await page.getByRole("button", { name: "Mark as done" }).click();
+    await page.getByRole("button", { name: "Mark as new" }).waitFor();
+    const [row] = await config.query<{ count: number }>(
+      "select count(*)::int as count from admin_audit_log where resource_type='feedback' and resource_id=$1", [id],
+    );
+    if (row?.count !== 1) throw new Error("The feedback action must produce one audit record");
+  }, signedIn && feedbackUploaded ? undefined : "Sign-up or feedback failed");
+
+  await step("notification link survives sign-in, scoped feedback history and return", async () => {
+    const path = await readMail(config.mailpitUrl, "feedback-e2e@example.invalid", /(\/admin\/feedback\?id=[a-fA-F0-9-]{36})/);
+    const id = new URL(path, config.webUrl).searchParams.get("id");
+    const reader = await browser.newContext({ baseURL: config.webUrl });
+    try {
+      const tab = await reader.newPage();
+      tab.setDefaultTimeout(15000);
+      await tab.goto(path + "&status=done");
+      await tab.locator("#sign-in-email").fill(email);
+      await tab.locator("#sign-in-password").fill(password);
+      await tab.getByRole("button", { name: "Sign in", exact: true }).click();
+      await tab.waitForURL((url) => url.pathname === "/admin/feedback" && url.searchParams.get("id") === id);
+      await tab.getByRole("button", { name: "Mark as new" }).click();
+      await tab.getByRole("button", { name: "Mark as done" }).waitFor();
+      await tab.getByRole("link", { name: "View feedback history" }).click();
+      await tab.getByRole("button", { name: /Inspect audit entry/ }).nth(1).waitFor();
+      await tab.getByRole("link", { name: "Back to feedback" }).click();
+      await tab.waitForURL((url) => url.pathname === "/admin/feedback" && url.searchParams.get("id") === id && url.searchParams.get("status") === "done");
+      await tab.getByRole("button", { name: "Mark as done" }).waitFor();
+    } finally {
+      await reader.close();
+    }
+  }, adminReady ? undefined : "Administrator session unavailable");
 
   await step("administrator saves an operational setting with audit", async () => {
     await page.goto("/admin/config");
@@ -253,7 +301,23 @@ export async function runGoldenPath(config: GoldenPathConfig): Promise<StepResul
     await page.getByRole("button", { name: "Save changes" }).click();
     await page.getByText("Changes saved.").waitFor();
     await page.getByText(/Revision \d+/).first().waitFor();
-  }, failed() ? "earlier step failed" : undefined);
+  }, adminReady ? undefined : "Administrator session unavailable");
+
+  await step("admin navigation, keyboard focus, responsive layout and empty production reports",
+    () => checkAdminPages(page, config, email), adminReady ? undefined : "earlier step failed");
+  await step("admin growth failure is isolated and retry restores the observed cohort",
+    () => checkAdminGrowthRetry(page), adminReady ? undefined : "earlier step failed");
+  await step("admin revenue fixture preserves daily totals and drill-down scope",
+    () => checkAdminRevenue(page, config), adminReady ? undefined : "earlier step failed");
+  await step("admin pages have no serious accessibility violations",
+    () => checkAccessibility(["/admin", "/admin/revenue", "/admin/transactions", "/admin/subscriptions",
+      "/admin/operations", "/admin/users", "/admin/features", "/admin/config", "/admin/feedback", "/admin/audit"]),
+    adminReady ? undefined : "earlier step failed");
+  for (const productStep of config.product.adminSteps ?? []) {
+    await step(productStep.name, () => productStep.run({ ...config, page }), adminReady ? undefined : "admin unavailable");
+  }
+  await step("admin role changes and restricted pages",
+    () => checkAdminRoles(page, config, email), adminReady ? undefined : "earlier step failed");
 
   await browser.close();
   return results;
@@ -264,18 +328,18 @@ async function openAssistant(page: Page) {
   await launcher.click();
 }
 
-/** Reads the six-digit code from the newest Mailpit message to `email`. */
-async function readCode(mailpitUrl: string, email: string): Promise<string> {
+/** Extract a code or local feedback path from the isolated Mailpit inbox. */
+async function readMail(mailpitUrl: string, email: string, pattern: RegExp): Promise<string> {
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline) {
     const search = await fetch(`${mailpitUrl}/api/v1/search?query=${encodeURIComponent(`to:"${email}"`)}`).then((response) => response.json()) as { messages?: { ID: string }[] };
     const id = search.messages?.[0]?.ID;
     if (id) {
       const message = await fetch(`${mailpitUrl}/api/v1/message/${id}`).then((response) => response.json()) as { Text?: string };
-      const code = message.Text?.match(/\b(\d{6})\b/)?.[1];
+      const code = message.Text?.match(pattern)?.[1];
       if (code) return code;
     }
     await Bun.sleep(500);
   }
-  throw new Error(`no verification email for ${email} in Mailpit`);
+  throw new Error(`no matching email for ${email} in Mailpit`);
 }

@@ -101,10 +101,7 @@ export async function getAssistantAccess(
   if (adminAccess.allows(principal)) return assistantAccessForAdmin(config);
 
   const status = await readStatus(principal.id);
-  return assistantAccessForPlan(
-    status.subscription?.grantsAccess === true ? "pro" : "free",
-    config,
-  );
+  return createAssistantAccess(status.accessSource === "free" ? "free" : "pro", status.accessSource, config);
 }
 
 export async function reserveAssistantRun(

@@ -2,6 +2,9 @@ import type {
   AnalyticsEventMap,
   AuthMethod,
 } from "@northwind/analytics";
+import { db, eq } from "@northwind/db";
+import { user } from "@northwind/db/schema/auth";
+import { adminAccess } from "./admin";
 import { env } from "@northwind/env/server";
 import type {
   Subscription,
@@ -50,6 +53,7 @@ export function analyticsEventUuid(sourceId: string, event: string): string {
 type AuthHookContext = {
   params?: { id?: unknown };
   path?: string;
+  body?: { provider?: unknown; idToken?: { token?: unknown } };
 };
 const socialAuthMethods: readonly string[] = ["google", "github", "apple"];
 
@@ -58,9 +62,11 @@ export function signupAuthMethodFromContext(
 ): AuthMethod | null {
   const normalized = context?.path?.toLowerCase().replace(/\/+$/, "");
   if (normalized === "/sign-up/email") return "email";
-  if (normalized !== "/callback/:id") return null;
+  const direct = normalized === "/sign-in/social" && typeof context?.body?.idToken?.token === "string"
+    && context.body.idToken.token.length > 0;
+  if (!direct && normalized !== "/callback/:id") return null;
 
-  const provider = context?.params?.id;
+  const provider = direct ? context?.body?.provider : context?.params?.id;
   const normalizedProvider = typeof provider === "string" ? provider.toLowerCase() : null;
   return normalizedProvider && socialAuthMethods.includes(normalizedProvider)
     ? (normalizedProvider as AuthMethod)
@@ -163,6 +169,8 @@ export function createServerAnalytics(
   return {
     captureUserSignedUp(input: {
       authMethod: AuthMethod;
+      platform?: "web" | "native" | "unknown";
+      analyticsEligible?: boolean;
       createdAt: Date;
       userId: string;
     }): void {
@@ -172,10 +180,17 @@ export function createServerAnalytics(
         "user_signed_up",
         {
           auth_method: input.authMethod,
+          signup_platform: input.platform ?? "unknown",
+          observable_at_signup: input.analyticsEligible === true,
           event_source: "auth_database_hook",
         },
         input.createdAt,
       );
+    },
+    payment(input: {
+      key: string; userId: string; occurredAt: Date; properties: AnalyticsEventMap["payment_succeeded"];
+    }) {
+      capture(input.key, input.userId, "payment_succeeded", input.properties, input.occurredAt);
     },
     subscriptionCallbacks,
     async shutdown(): Promise<void> {
@@ -200,4 +215,34 @@ const posthog = env.POSTHOG_PROJECT_TOKEN
     })
   : null;
 
-export const serverAnalytics = createServerAnalytics(posthog);
+// The account row is the send gate. Drain work already admitted locally before requesting erasure.
+// The deletion review remains open for late events on other nodes until confirmed by the provider.
+const deleting = new Set<string>();
+const pending = new Set<Promise<void>>();
+
+export async function pausePersonalAnalytics(id: string) {
+  deleting.add(id);
+  await Promise.allSettled([...pending]);
+  await posthog?.flush().catch((error) => defaultErrorHandler("flush", error));
+}
+export function releaseAnalyticsPause(id: string) {
+  deleting.delete(id);
+}
+
+export const serverAnalytics = createServerAnalytics(posthog ? {
+  capture(message) {
+    const id = message.distinctId;
+    if (!id || deleting.has(id) || env.NODE_ENV !== "production" || env.DEPLOY_STAGE !== "production") return;
+    const work = db.select({ id: user.id, role: user.role }).from(user).where(eq(user.id, id))
+      .then(([account]) => {
+        if (account && !deleting.has(id) && !adminAccess.canAccessPanel(account)) posthog.capture(message);
+      })
+      .catch((error) => defaultErrorHandler(message.event, error));
+    pending.add(work);
+    void work.finally(() => pending.delete(work));
+  },
+  async shutdown(timeout) {
+    await Promise.allSettled([...pending]);
+    await posthog.shutdown(timeout);
+  },
+} : null);

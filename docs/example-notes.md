@@ -19,6 +19,8 @@ A small, complete feature built only on platform pieces, meant to be read and th
 
 Browser uploads need the bucket's CORS rules: `bun run storage:cors` (local) or `bun run storage:cors --deploy`.
 
+**Feature flag and activation**  Use Admin → Features to manage `notes.create`. The product defines `NOTE_CREATION_GATE` and `NOTE_ACTION` in `packages/product/src/notes.ts`. Only a successful save emits `note_created`. When removing the example, replace these registrations and the matching query and tests in `packages/product/analytics/`.
+
 ## Removing it
 
 1. Delete `packages/product/src/notes.ts`, `packages/product/src/routers/notes.ts`, `packages/product/src/schema/notes.ts`,

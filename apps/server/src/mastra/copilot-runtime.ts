@@ -59,7 +59,7 @@ async function resolvePrincipal(
   request: Request,
 ): Promise<AssistantPrincipal | null> {
   const session = await auth.api.getSession({ headers: request.headers });
-  return session?.user ?? null;
+  return session?.session.impersonatedBy ? null : session?.user ?? null;
 }
 
 function fail(

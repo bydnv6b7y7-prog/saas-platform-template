@@ -22,6 +22,7 @@ export const runtimeSettingsAudit = pgTable("runtime_settings_audit", {
   scope: text("scope").notNull(),
   revision: integer("revision").notNull(),
   actorId: text("actor_id").notNull(),
+  reason: text("reason"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   before: jsonb("before").$type<Record<string, unknown>>().notNull(),
   after: jsonb("after").$type<Record<string, unknown>>().notNull(),

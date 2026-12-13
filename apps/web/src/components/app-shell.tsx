@@ -9,8 +9,11 @@ import {
   useRef,
   useState,
 } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { Button } from "@northwind/ui/components/button";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation } from "@tanstack/react-router";
+import { ShieldAlert } from "lucide-react";
+import { toast } from "sonner";
 
 import {
   AssistantOrb,
@@ -26,7 +29,7 @@ import {
 import { authClient } from "@/lib/auth-client";
 import { adminAccessQueryOptions } from "@/lib/admin-access";
 import { assistantUsageQueryOptions } from "@/lib/assistant-usage";
-import { captureAnalytics, sanitizeAnalyticsUrl } from "@/lib/analytics";
+import { captureAnalytics, resetAnalyticsIdentity, sanitizeAnalyticsUrl } from "@/lib/analytics";
 import type { AssistantOpenSource } from "@northwind/analytics";
 
 import type { AppUser } from "@/lib/session-user";
@@ -106,26 +109,81 @@ export function useOptionalAssistantSurface(): AssistantSurfaceValue | null {
   return useContext(AssistantSurfaceContext);
 }
 
+function ImpersonationBanner({ userEmail }: { userEmail: string }) {
+  const queryClient = useQueryClient();
+  const [stopping, setStopping] = useState(false);
+
+  const stop = async () => {
+    setStopping(true);
+    try {
+      const response = await authClient.admin.stopImpersonating();
+      if (response.error) {
+        toast.error(response.error.message || "Could not stop impersonating.");
+        return;
+      }
+      if (!response.data?.session || !response.data.user) {
+        toast.error("Could not confirm the original session.");
+        return;
+      }
+      resetAnalyticsIdentity();
+      await queryClient.cancelQueries();
+      queryClient.clear();
+      window.location.replace("/admin/users");
+    } finally {
+      setStopping(false);
+    }
+  };
+
+  return (
+    <div
+      role="status"
+      className="border-b border-amber-500/40 bg-amber-500/15 px-4 py-2 text-sm text-amber-950 dark:text-amber-200"
+    >
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2">
+        <p className="flex items-center gap-2 font-medium">
+          <ShieldAlert className="size-4 shrink-0" aria-hidden="true" />
+          Impersonating <span className="font-mono text-xs">{userEmail}</span> (1-hour session limit)
+        </p>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={stopping}
+          onClick={() => { void stop(); }}
+        >
+          {stopping ? "Returning…" : "Stop impersonating"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function AppShell({
   children,
   user,
   sessionStatus,
+  admin = false,
 }: {
+  admin?: boolean;
   children: React.ReactNode;
   user: AppUser | null;
   sessionStatus?: SessionStatus;
 }) {
   const pathname = useLocation({ select: (location) => location.pathname });
-  const embeddedAssistant = hasEmbeddedAssistantPath(pathname);
+  const liveSession = authClient.useSession();
+  const impersonatedBy = (
+    liveSession.data?.session as { impersonatedBy?: string | null } | undefined
+  )?.impersonatedBy;
+  const embeddedAssistant = admin || !!impersonatedBy || hasEmbeddedAssistantPath(pathname);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const assistantReturnFocusRef = useRef<HTMLElement | null>(null);
   const assistantUsage = useQuery({
     ...assistantUsageQueryOptions(user?.id ?? "anonymous"),
-    enabled: Boolean(user),
+    enabled: Boolean(user) && !admin && !impersonatedBy,
   });
   const adminAccess = useQuery({
     ...adminAccessQueryOptions(user?.id ?? "anonymous"),
-    enabled: Boolean(user),
+    enabled: Boolean(user) && !admin && !impersonatedBy,
   });
   const assistantAccess: AssistantAccess = assistantUsage.data
     ? "available"
@@ -194,11 +252,12 @@ export function AppShell({
         <a href="#main-content" className="skip-link">
           Skip to content
         </a>
-        <Header user={user} isAdmin={adminAccess.data === true} sessionStatus={sessionStatus} />
-        <main id="main-content" className="min-w-0 flex-1">
+        {impersonatedBy && user ? <ImpersonationBanner userEmail={user.email} /> : null}
+        {!admin && <Header user={user} isAdmin={adminAccess.data === true && !impersonatedBy} sessionStatus={sessionStatus} />}
+        <main id={admin ? undefined : "main-content"} className="min-w-0 flex-1">
           {children}
         </main>
-        <SiteFooter />
+        {!admin && <SiteFooter />}
         {user && !embeddedAssistant ? (
           <AssistantOrb
             access={assistantAccess}

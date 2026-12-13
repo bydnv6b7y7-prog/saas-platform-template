@@ -32,6 +32,8 @@ export const prepaidOrder = pgTable(
     customer: text("customer_id"),
     session: text("session_id"),
     intent: text("intent_id"),
+    // Captured before any adjustment API calls. Only paidAt plus a grant means fulfillment.
+    confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
     paidAt: timestamp("paid_at", { withTimezone: true }),
     nextCheck: timestamp("next_check_at", { withTimezone: true })
       .notNull()

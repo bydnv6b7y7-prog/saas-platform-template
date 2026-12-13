@@ -1,4 +1,5 @@
 import { stripeClient } from "@better-auth/stripe/client";
+import { adminAccessControl, adminRoles } from "@northwind/auth/admin-access-control";
 import { adminClient, emailOTPClient } from "better-auth/client/plugins";
 import { createAuthClient } from "better-auth/react";
 
@@ -14,7 +15,11 @@ export const authClient = createAuthClient({
   // better-auth derives its route-matching base from this URL's path, so the
   // public auth path must equal the server-side mount (/api/auth everywhere)
   baseURL: authBaseURL,
-  plugins: [adminClient(), stripeClient({ subscription: true }), emailOTPClient()],
+  plugins: [
+    adminClient({ ac: adminAccessControl, roles: adminRoles }),
+    stripeClient({ subscription: true }),
+    emailOTPClient(),
+  ],
 });
 
 export async function getEnabledSocialProviders(): Promise<SocialProviderId[]> {

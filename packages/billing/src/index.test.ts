@@ -14,6 +14,7 @@ import {
   summarizeBillingStatus,
   userBillingStatusSchema,
   withAdminAccess,
+  withAppleAccess,
 } from ".";
 
 describe("billing contract", () => {
@@ -235,6 +236,27 @@ describe("billing contract", () => {
         summarizeBillingStatus([{ plan: paidPlans.month.id, status: "past_due" }]),
       ),
     ).toBe(false);
+  });
+
+  test("honors only a verified production Apple deadline, preserving concurrent sources", () => {
+    const now = Date.parse("2025-04-01T12:00:00Z");
+    const future = new Date(now + 1000).toISOString();
+    const free = summarizeBillingStatus([], true, now);
+    const pro = { key: "pro", active: true, stale: false, validUntil: future };
+    const apple = { environment: "Production", entitlements: [pro] };
+    expect(withAppleAccess(free, apple, now).accessSource).toBe("apple");
+    expect(canStartCheckout(withAppleAccess(free, apple, now))).toBe(false);
+    expect(withAppleAccess(free, { ...apple, environment: "Sandbox" }, now)).toEqual(free);
+    for (const invalid of [
+      { active: false }, { validUntil: null }, { validUntil: "not-a-date" }, { validUntil: new Date(now).toISOString() },
+      { validUntil: new Date(now - 1).toISOString(), stale: true }, { key: "unknown" },
+    ]) {
+      expect(withAppleAccess(free, { ...apple, entitlements: [{ ...pro, ...invalid }] }, now).accessSource).toBe("free");
+    }
+    const stripe = summarizeBillingStatus([{ plan: paidPlans.month.id, status: "active", periodEnd: future }], true, now);
+    expect(withAppleAccess(stripe, apple, now)).toMatchObject({ accessSource: "subscription", apple: { active: true } });
+    expect(withAppleAccess(withAdminAccess(stripe), apple, now).accessSource).toBe("admin");
+    expect(grantsPaidAccess({ plan: paidPlans.month.id, status: "active", periodEnd: future }, now + 1000)).toBe(false);
   });
 
   test("keeps administrator access separate from Stripe subscription state", () => {

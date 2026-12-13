@@ -1,19 +1,20 @@
 import { queryOptions } from "@tanstack/react-query";
 import {
+  adminBanUserSchema,
+  deletionReceiptSchema,
   adminCreateUserSchema,
   adminUpdateUserSchema,
+  ADMIN_USER_PASSWORD_MAX_LENGTH,
+  ADMIN_USER_PASSWORD_MIN_LENGTH,
   type AdminUserDetails,
   normalizeAdminUserEmail,
 } from "@northwind/auth/admin-user-contract";
 
 import { authClient } from "./auth-client";
 
-const PAGE_SIZE = 20;
-const LOAD_ERROR = "Users could not be loaded";
+import type { AdminOutputs } from "./admin-pages";
 
-export type AdminUser = NonNullable<
-  Awaited<ReturnType<typeof authClient.admin.listUsers>>["data"]
->["users"][number];
+export type AdminUser = AdminOutputs["adminUsers"]["list"]["users"][number];
 
 export type AdminUserFormValues = Omit<AdminUserDetails, "role"> & {
   role: string;
@@ -96,10 +97,78 @@ export async function deleteAdminUser(userId: string) {
   const response = await authClient.admin.removeUser({ userId });
   if (response.error)
     throw new Error(response.error.message || "User could not be deleted.");
-  if (!response.data?.success) throw new Error("User could not be deleted.");
+  const receipt = deletionReceiptSchema.safeParse(response.data);
+  if (!receipt.success) throw new Error("Deletion status unknown. Refresh the account before taking further action.");
+  return receipt.data;
 }
 
-export type AdminUserSearchField = "email" | "name";
+export async function banAdminUser(input: {
+  userId: string;
+  banReason?: string;
+  banExpiresInSeconds?: number;
+}) {
+  const parsed = adminBanUserSchema.safeParse(input);
+  if (!parsed.success) throw new Error(parsed.error.issues[0]!.message);
+  const response = await authClient.admin.banUser({
+    userId: parsed.data.userId,
+    ...(parsed.data.banReason ? { banReason: parsed.data.banReason } : {}),
+    ...(parsed.data.banExpiresInSeconds !== undefined
+      ? { banExpiresIn: parsed.data.banExpiresInSeconds }
+      : {}),
+  });
+  if (response.error)
+    throw new Error(response.error.message || "User could not be banned.");
+  if (!response.data?.user) throw new Error("Ban not confirmed.");
+  return response.data;
+}
+
+export async function unbanAdminUser(userId: string) {
+  const response = await authClient.admin.unbanUser({ userId });
+  if (response.error)
+    throw new Error(response.error.message || "User could not be unbanned.");
+  if (!response.data?.user) throw new Error("Unban not confirmed.");
+  return response.data;
+}
+
+export async function setAdminUserPassword(input: {
+  userId: string;
+  newPassword: string;
+}) {
+  if (
+    input.newPassword.length < ADMIN_USER_PASSWORD_MIN_LENGTH ||
+    input.newPassword.length > ADMIN_USER_PASSWORD_MAX_LENGTH
+  ) {
+    throw new Error(
+      `Use ${ADMIN_USER_PASSWORD_MIN_LENGTH}–${ADMIN_USER_PASSWORD_MAX_LENGTH} characters for the password.`,
+    );
+  }
+  const response = await authClient.admin.setUserPassword({
+    userId: input.userId,
+    newPassword: input.newPassword,
+  });
+  if (response.error)
+    throw new Error(response.error.message || "Password could not be updated.");
+  if (response.data?.status !== true) throw new Error("Password update not confirmed.");
+  return response.data;
+}
+
+export async function revokeAllAdminUserSessions(userId: string) {
+  const response = await authClient.admin.revokeUserSessions({ userId });
+  if (response.error)
+    throw new Error(response.error.message || "Sessions could not be revoked.");
+  if (response.data?.success !== true) throw new Error("Session revocation not confirmed.");
+  return response.data;
+}
+
+export async function impersonateAdminUser(userId: string) {
+  const response = await authClient.admin.impersonateUser({ userId });
+  if (response.error)
+    throw new Error(response.error.message || "Could not start impersonation.");
+  if (!response.data?.session || response.data.user?.id !== userId) throw new Error("Could not confirm impersonation.");
+  return response.data;
+}
+
+export type AdminUserSearchField = "email" | "name" | "id";
 
 export type AdminUserSearch = {
   field: AdminUserSearchField;
@@ -134,36 +203,5 @@ export function adminUsersQueryOptions({
       { page: pageIndex, search: normalizedSearch },
     ],
     retry: false,
-    queryFn: async ({ signal }) => {
-      const response = await authClient.admin.listUsers(
-        {
-          query: {
-            limit: PAGE_SIZE,
-            offset: pageIndex * PAGE_SIZE,
-            sortBy: "createdAt",
-            sortDirection: "desc",
-            ...(normalizedSearch
-              ? {
-                  searchField: normalizedSearch.field,
-                  searchOperator: "contains" as const,
-                  searchValue: normalizedSearch.value,
-                }
-              : {}),
-          },
-        },
-        { signal },
-      );
-      if (response.error) throw new Error(response.error.message || LOAD_ERROR);
-      if (!response.data) throw new Error(LOAD_ERROR);
-
-      const pageCount = Math.max(1, Math.ceil(response.data.total / PAGE_SIZE));
-      return {
-        ...response.data,
-        page: pageIndex,
-        pageCount,
-        hasPreviousPage: pageIndex > 0,
-        hasNextPage: pageIndex + 1 < pageCount,
-      };
-    },
   });
 }

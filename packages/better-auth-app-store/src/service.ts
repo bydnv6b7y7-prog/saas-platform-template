@@ -22,6 +22,11 @@ export function createAppStoreService(options: AppStoreServiceOptions) {
     counts.set(`${name}${code ? `:${code}` : ""}`, (counts.get(`${name}${code ? `:${code}` : ""}`) ?? 0) + 1);
     options.onEvent?.({ name, code, environment: env, ...details });
   };
+  async function observeTransaction(input: VerifiedTransaction, origin: "sync" | "restore" | "notification") {
+    // Only the exact verified JWS is evidence of a historical purchase. Never reuse gateway.current.
+    try { await options.onVerifiedTransaction?.(input, origin); }
+    catch { event("TransactionReportingFailed", undefined, input.environment); }
+  }
   const assertOwner = (row: SubscriptionRecord, userId: string) => {
     if (!row.claimedAt) return;
     if (row.userId === null) throw new AppStoreError("SUBSCRIPTION_OWNERSHIP_ORPHANED");
@@ -110,6 +115,7 @@ export function createAppStoreService(options: AppStoreServiceOptions) {
     async sync(userId: string, signed: string, restore = false): Promise<AppStoreSyncResult> {
       try {
         const input: VerifiedTransaction = await gateway.transaction(signed);
+        await observeTransaction(input, restore ? "restore" : "sync");
         const existing = await store.subscription(input);
         if (existing) {
           assertOwner(existing, userId);
@@ -144,6 +150,7 @@ export function createAppStoreService(options: AppStoreServiceOptions) {
         const input = await gateway.transaction(decoded.signedTransaction, true);
         if (input.environment !== lease.environment) throw new AppStoreError("INVALID_SIGNED_DATA");
         if (decoded.signedRenewal) await gateway.renewal(decoded.signedRenewal, input.environment, input.originalTransactionId, true);
+        await observeTransaction(input, "notification");
         await withLease(input, subscriptionLease => process(subscriptionLease, { kind: "notification" }, lease));
         event("NotificationProcessed");
       } catch (error) {

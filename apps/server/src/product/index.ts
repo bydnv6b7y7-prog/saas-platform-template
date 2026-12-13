@@ -22,6 +22,7 @@ import { assistantModel } from "../mastra/model";
 import { createReasoningControlProcessor } from "../mastra/reasoning-control";
 import { assistantRequestContextSchema } from "../mastra/request-context";
 import { assistantHistoryStorage } from "../mastra/storage";
+import { createNotesRestApp } from "./notes-routes";
 import notesWorkflow from "./skills/notes-workflow/SKILL.md" with { type: "text" };
 
 /** Example read-only tool: the signed-in user is the run's resource id, set by the server from the session. */
@@ -67,6 +68,8 @@ export const serverProduct = {
   serviceName: "api",
   /** Tables whose absence means product migrations have not been applied (/readyz). */
   readinessTables: ["note"] as string[],
+  /** Product REST + OpenAPI 3.0.3 routes mounted on `/` and included in `openapi/openapi.yaml`. */
+  createRestApp: () => createNotesRestApp(),
   /** Extra fields on the GET / status document. */
   status: (): Record<string, string> => ({}),
   /** Prometheus text lines appended to /internal/metrics. */

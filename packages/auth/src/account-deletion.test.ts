@@ -42,10 +42,12 @@ describe("createPostHogPersonDeleter", () => {
       },
       async (url, init) => {
         calls.push({ url, init });
-        return new Response("{}");
+        return Response.json({
+          persons_found: 1, persons_queued_for_deletion: 1, events_queued_for_deletion: true, deletion_errors: [],
+        }, { status: 202 });
       },
     );
-    await deleter("user_123");
+    expect(await deleter("user_123")).toBe("queued");
     expect(calls).toHaveLength(1);
     expect(calls[0]!.url).toBe(
       "https://us.posthog.com/api/environments/123456/persons/bulk/delete/",

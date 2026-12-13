@@ -1,17 +1,25 @@
 import { auth } from "@northwind/auth";
 import { objectStorage } from "@northwind/api/object-storage";
+import { assistantUsageStatusSchema } from "@northwind/billing";
+import { BRAND_NAME } from "@northwind/env/brand";
 import { copilotUrlAttachmentMimeTypes } from "@northwind/env/copilot";
-import { Hono } from "hono";
 
 import { captureRequestError } from "../logging";
 import { getCopilotModelStatus } from "../mastra/model";
+import {
+  ApiErrorEnvelopeSchema,
+  COOKIE_AUTH_SECURITY,
+  OpenAPIHono,
+  apiErrorBody,
+  createRoute,
+  namedSchema,
+} from "../openapi/common";
 import {
   getAssistantAccess,
   getAssistantUsage,
   type AssistantAccess,
   type AssistantPrincipal,
 } from "./assistant-access";
-import { BRAND_NAME } from "@northwind/env/brand";
 import { getAssistantSubscriptionAllowance } from "./subscription-assistant";
 
 type AssistantUsageDependencies = {
@@ -37,17 +45,47 @@ const defaultDependencies: AssistantUsageDependencies = {
   },
 };
 
+const AssistantUsageStatusResponseSchema = namedSchema(
+  "AssistantUsageStatus",
+  assistantUsageStatusSchema,
+);
+
+const getAssistantUsageRoute = createRoute({
+  method: "get",
+  path: "/api/assistant/usage",
+  operationId: "getAssistantUsage",
+  tags: ["Assistant"],
+  summary: "Fetch signed-in user's AI assistant quota, monthly allowance, and supported attachment MIME types",
+  security: COOKIE_AUTH_SECURITY,
+  responses: {
+    200: {
+      description: "Assistant quota and capability projection.",
+      content: { "application/json": { schema: AssistantUsageStatusResponseSchema } },
+    },
+    401: {
+      description: "Authentication required.",
+      content: { "application/json": { schema: ApiErrorEnvelopeSchema } },
+    },
+    503: {
+      description: "Usage state temporarily unavailable.",
+      content: { "application/json": { schema: ApiErrorEnvelopeSchema } },
+    },
+  },
+});
+
 export function createAssistantUsageApp(
   overrides: Partial<AssistantUsageDependencies> = {},
 ) {
   const dependencies = { ...defaultDependencies, ...overrides };
-  return new Hono().get("/api/assistant/usage", async (c) => {
+  const app = new OpenAPIHono();
+
+  app.openapi(getAssistantUsageRoute, async (c) => {
     c.header("Cache-Control", "private, no-store");
     try {
       const session = await dependencies.getSession(c.req.raw.headers);
       if (!session) {
         return c.json(
-          { error: { code: "unauthorized", message: `Sign in to use ${BRAND_NAME} AI.` } },
+          apiErrorBody("unauthorized", `Sign in to use ${BRAND_NAME} AI.`),
           401,
         );
       }
@@ -60,25 +98,25 @@ export function createAssistantUsageApp(
       // Subscription monthly points are text-only; object storage must also be configured.
       const attachmentMimeTypes =
         configured && !allowance ? [...dependencies.getAttachmentMimeTypes()] : [];
-      return c.json({
-        ...usage,
-        configured,
-        ...(attachmentMimeTypes.length > 0 && { attachmentMimeTypes }),
-        ...(allowance && { monthlyAllowance: allowance }),
-      });
+      return c.json(
+        {
+          ...usage,
+          configured,
+          ...(attachmentMimeTypes.length > 0 && { attachmentMimeTypes }),
+          ...(allowance && { monthlyAllowance: allowance }),
+        },
+        200,
+      );
     } catch (error) {
       captureRequestError(error, { operation: "assistant_usage" });
       return c.json(
-        {
-          error: {
-            code: "assistant_usage_unavailable",
-            message: "Assistant usage could not be loaded.",
-          },
-        },
+        apiErrorBody("assistant_usage_unavailable", "Assistant usage could not be loaded."),
         503,
       );
     }
   });
+
+  return app;
 }
 
 export const assistantUsageApp = createAssistantUsageApp();

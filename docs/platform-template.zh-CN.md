@@ -12,7 +12,8 @@
 | 账号：邮箱密码 + OTP 验证、Google / GitHub / Apple 登录、iOS 原生登录、账号删除 | `packages/auth`、`apps/web/src/routes/login.tsx`、`_auth/` |
 | 支付：Stripe Checkout / Portal 订阅、App Store 内购订阅（`better-auth-app-store`） | `packages/auth`、`packages/billing`、`packages/better-auth-app-store` |
 | 对象存储：Cloudflare R2（S3 API），按用途登记类型、大小、链接时效与 Free/Pro 额度；浏览器直传（`storage:cors`）、用户上传台账与每小时清理（[文档](./object-storage.zh-CN.md)） | `packages/api/src/object-storage.ts`、`user-objects.ts`、`routers/uploads.ts` |
-| Agent 运行骨架：Mastra 存储/记忆/观测、耐久化 AG-UI run、线程 API、CopilotKit 侧栏、按套餐限额 | `apps/server/src/mastra`、`apps/web/src/components/copilot` |
+| Agent 运行骨架：Mastra 存储/记忆/观测、耐久化 AG-UI run、线程 API、零 base64 URL 聊天附件、CopilotKit 侧栏、按套餐限额 | `apps/server/src/mastra`、`apps/web/src/components/copilot` |
+| 移动端 REST 与 OpenAPI 3.0.3：`@hono/zod-openapi` 路由、带 CSRF 守卫的通用直传工厂、面向 `swift-openapi-generator` 的离线 `openapi/openapi.yaml` 导出（[文档](./native-ios-api.zh-CN.md)） | `apps/server/src/openapi`、`openapi/` |
 | Admin：用户与角色、运行配置、App Store 诊断、客户端配置、反馈收件箱 | `packages/api`、`apps/web/src/routes/admin` |
 | 分析：PostHog、区域化同意、身份拼接、服务端转化事件 | `packages/analytics`、`apps/web/src/lib/analytics*.ts` |
 | 运维：镜像、迁移优先启动、`/livez` `/readyz` `/internal/metrics`、加密备份 | `apps/*/Dockerfile`、`docker-compose.yml`、`scripts/` |
@@ -22,7 +23,7 @@
 | 位置 | 内容 | 平台经由的入口（契约） |
 | --- | --- | --- |
 | `packages/product` | 业务 schema、tRPC 路由、业务 env（`productEnv`）、助手工具契约、e2e 步骤（`e2e.ts`） | `router.ts`（组合 `appRouter`）、`assistant-contracts.ts`（`ASSISTANT_AGENT_ID`、`ASSISTANT_PAGE_TOOL_NAMES`、`AssistantPageContext`）；`db:post-migrate` 脚本 |
-| `apps/server/src/product` | 业务 CLI、worker、助手工具、指令及随应用打包的 `SKILL.md` 文件 | `index.ts`：`assistantAgents`、`serverProduct`（服务名、就绪表、状态、指标、后台 worker） |
+| `apps/server/src/product` | 业务 CLI、worker、业务 REST/OpenAPI 路由、助手工具、指令及随应用打包的 `SKILL.md` 文件 | `index.ts`：`assistantAgents`、`serverProduct`（服务名、就绪表、`createRestApp`、状态、指标、后台 worker） |
 | `apps/web/src/product` | 榜单/市场/Finding 组件、App SEO、站点地图、助手页面上下文与工具渲染 | `index.ts`（导航、首页、Admin 页签与设置、页脚、SEO、定价文案、登录页文案、站点地图）、`assistant/index.tsx`（页面上下文 hook、页面工具、渲染器、欢迎卡片） |
 | `apps/web/src/routes/**/(product)/` | 业务页面与法律页（每个产品的隐私/条款不同） | 需登录页面放 `routes/_auth/(product)/`，管理页放 `routes/admin/(product)/`，以继承父布局守卫 |
 

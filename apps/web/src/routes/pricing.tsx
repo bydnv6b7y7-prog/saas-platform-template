@@ -78,6 +78,7 @@ function PricingPage() {
   const catalog = useQuery(billingCatalogQueryOptions());
   const billingStatus = useQuery(billingStatusQueryOptions(userId));
   const currentSubscription = billingStatus.data?.subscription ?? null;
+  const hasAppleAccess = billingStatus.data?.apple?.active;
   const hasAdminAccess = billingStatus.data?.accessSource === "admin";
   const currentInterval = currentSubscription?.interval ?? null;
   const selectedInterval = search.interval ?? currentInterval ?? "year";
@@ -102,7 +103,7 @@ function PricingPage() {
     sessionPending ||
     planStatusPending ||
     (Boolean(userId) && billingStatus.isError) ||
-    (!currentSubscription &&
+    (!hasAppleAccess && !currentSubscription &&
       (!configuredCatalog || billingStatus.data?.configured === false));
 
   const handlePlanAction = async () => {
@@ -118,7 +119,7 @@ function PricingPage() {
       toast.error("Confirm your subscription status before starting checkout");
       return;
     }
-    if (currentSubscription) {
+    if (currentSubscription || hasAppleAccess) {
       await navigate({ to: "/account/billing" });
       return;
     }
@@ -237,7 +238,7 @@ function PricingPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <Sparkles className="size-4 text-brand" aria-hidden="true" />
                   <p className="text-sm font-medium">{brandName} Pro</p>
-                  {hasAdminAccess ? (
+                  {hasAppleAccess ? <span className="text-xs font-medium text-brand">App Store access</span> : hasAdminAccess ? (
                     <span className="rounded-full bg-brand/10 px-2 py-0.5 text-xs font-medium text-brand">
                       Admin access
                     </span>
@@ -324,7 +325,7 @@ function PricingPage() {
                       ? "Opening Stripe…"
                       : sessionPending || planStatusPending
                         ? "Checking plan…"
-                        : currentSubscription
+                        : currentSubscription || hasAppleAccess
                           ? "Manage billing"
                           : "Start Pro"}
                     <ArrowRight aria-hidden="true" />

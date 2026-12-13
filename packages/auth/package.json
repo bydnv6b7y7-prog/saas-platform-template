@@ -5,8 +5,12 @@
     ".": {
       "default": "./src/index.ts"
     },
+    "./reporting/*": "./src/reporting/*.ts",
     "./admin": {
       "default": "./src/admin.ts"
+    },
+    "./admin-access-control": {
+      "default": "./src/admin-access-control.ts"
     },
     "./admin-user-contract": {
       "default": "./src/admin-user-contract.ts"

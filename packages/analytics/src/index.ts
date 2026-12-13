@@ -34,6 +34,8 @@ export interface ProductAnalyticsEvents {}
 export type AnalyticsEventMap = ProductAnalyticsEvents & {
   user_signed_up: {
     auth_method: AuthMethod;
+    signup_platform?: "web" | "native" | "unknown";
+    observable_at_signup?: boolean;
     event_source: "auth_database_hook";
   };
   assistant_opened: {
@@ -49,6 +51,12 @@ export type AnalyticsEventMap = ProductAnalyticsEvents & {
   };
   billing_checkout_failed: BillingEventProperties & {
     failure_kind: "request_error" | "unknown";
+  };
+  payment_succeeded: {
+    channel: "subscription" | "pack" | "apple";
+    product: string;
+    event_source: "stripe_webhook" | "app_store";
+    purchase_type: "initial" | "renewal" | "unknown";
   };
   subscription_started: SubscriptionEventProperties & {
     currency?: string;

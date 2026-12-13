@@ -1,3 +1,4 @@
+import { analyticsSignupHeaders } from "@/lib/analytics";
 import { useForm } from "@tanstack/react-form";
 import { useState } from "react";
 
@@ -53,6 +54,7 @@ export default function SignUpForm({
             name: value.name,
           },
           {
+            headers: analyticsSignupHeaders(),
             onSuccess: async () => {
               await verification.send(value.email);
             },

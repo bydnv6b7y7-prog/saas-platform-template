@@ -1,3 +1,4 @@
+import { recordAdminAudit } from "./audit-log";
 import { and, db, desc, eq, gt, isNotNull, isNull, lt, or, sql } from "@northwind/db";
 import { appFeedback, appFeedbackScreenshot, type AppFeedbackDiagnostics } from "@northwind/db/schema/app-feedback";
 import { FEEDBACK_LIMITS } from "@northwind/env/app-client-config";
@@ -231,13 +232,27 @@ export function createAppFeedbackStore(
     },
 
     async setStatus(input: { id: string; status: FeedbackStatus; actorId: string }) {
-      const [row] = await database.update(appFeedback)
-        .set(input.status === "done"
-          ? { status: "done", handledBy: input.actorId, handledAt: now() }
-          : { status: "new", handledBy: null, handledAt: null })
-        .where(eq(appFeedback.id, input.id))
-        .returning({ id: appFeedback.id, status: appFeedback.status });
-      return row ?? null;
+      return database.transaction(async (tx) => {
+        const fields = { id: appFeedback.id, status: appFeedback.status };
+        const [current] = await tx.select(fields).from(appFeedback)
+          .where(eq(appFeedback.id, input.id)).for("update");
+        if (!current || current.status === input.status) return current ?? null;
+        const [updated] = await tx.update(appFeedback)
+          .set(input.status === "done"
+            ? { status: "done", handledBy: input.actorId, handledAt: now() }
+            : { status: "new", handledBy: null, handledAt: null })
+          .where(eq(appFeedback.id, input.id))
+          .returning(fields);
+        await recordAdminAudit(tx, {
+          actorId: input.actorId,
+          resourceType: "feedback",
+          resourceId: input.id,
+          action: "set_status",
+          before: { status: current.status },
+          after: { status: input.status },
+        });
+        return updated!;
+      });
     },
 
     /**

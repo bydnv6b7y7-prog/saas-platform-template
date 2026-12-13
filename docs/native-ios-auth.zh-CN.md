@@ -7,9 +7,9 @@
 ## 不变量
 
 - Better Auth 负责身份和服务端会话。原生 iOS 使用一个长期存在的默认 URLSession，并以系统的 HTTPCookieStorage.shared 作为唯一的 Cookie 存储。它从不把客户端提供的 subject 当作身份，也不会在 Keychain 中保存 Cookie 副本。
-- 同一个 auth 实例使用同一个账户数据库。资料/密码修改作用于共享账户。服务端通过 `POST /api/auth/account/delete` 提供自助删除账户（见 [删除账户](./account-deletion.zh-CN.md)）；原生应用内删除页面，或深链接到 Web 端的 `/_auth/account/delete` 页面，都可满足 App Store 审核指南 5.1.1(v)。
+- 同一个 auth 实例使用同一个账户数据库。资料/密码修改作用于共享账户。服务端通过 `POST /api/auth/account/delete` 提供自助删除账户（见 [删除账户](./account-deletion.zh-CN.md)）；原生应用内删除页面，或深链接到 Web 端的 `/account/delete` 页面，都可满足 App Store 审核指南 5.1.1(v)。
 - Web 授权码客户端及其回调 URL 仍是 Web 登录的权威配置。原生 Google audience 需要配置好的 iOS client ID；原生 Apple 认证使用与计费相同的应用目录身份。
-- Apple StoreKit 权益与 Northwind Stripe 计费仍是相互独立的产品权益。
+- Apple StoreKit 与 Stripe 维护各自的交易记录。服务端合并同一账号的有效 Pro 权益，见[订阅](./subscriptions.zh-CN.md)。
 - 自动化集成测试使用隔离的内存 Better Auth 实例，不带数据库钩子、Stripe、外发邮件或 PostHog。
 
 ## 协议
@@ -46,7 +46,7 @@ provider 分组在缺失时保持禁用，并拒绝不完整的凭据。仅添�
 
 ## 现有服务端副作用与隐私
 
-配置了 PostHog 时，现有的邮箱注册钩子会以服务端用户 ID 记录 `user_signed_up`。直接走原生 `/sign-in/social` 的流程目前不会被该钩子归类。原生 SDK 的退出（opt-out）并不会关闭服务端分析。现有的 Stripe 客户钩子以及会话 IP/user-agent 存储仍作用于这个共享服务；iOS 隐私披露必须涵盖这些服务端行为。
+生产启用 PostHog 后，自助注册钩子将邮箱注册和受支持的社交注册标记为 `user_signed_up`。通过原生 `/sign-in/social` 携带 ID Token 创建的账号归为 native，不计入网页激活样本。原生 SDK 的退出（opt-out）并不会关闭服务端分析。现有的 Stripe 客户钩子以及会话 IP/user-agent 存储仍作用于这个共享服务；iOS 隐私披露必须涵盖这些服务端行为。
 
 Dokploy provisioner 只有在父级 provider 分组完整时才转发可选的 Google 原生 audience，会校验单行取值，并把它放进 API 环境。Apple 身份来自共享目录。App Store 配置开关和独立的 App 内购买凭据记录在 [计费配置约定](./app-store-subscriptions.zh-CN.md) 中；它们不能替代 Sign in with Apple 凭据。此次配置治理变更不会预配或部署任何服务。
 
@@ -84,7 +84,7 @@ iOS 模拟器可以通过 `http://localhost:3000` 访问 Mac 上的服务；而 
 
 用户提供了已注册的 Web Services ID `com.northwind.dev`，它关联 Primary App ID `TEAMID1234.com.example.app`、域名 `iap-dev.northwind.dev`，以及 Return URL `https://iap-dev.northwind.dev/api/auth/callback/apple`。`APPLE_CLIENT_ID` 现在使用这个 Services ID，而 `APPLE_APP_BUNDLE_IDENTIFIER=com.example.app` 保留原生 audience。现有 API 镜像保留不变，重建了其容器以加载私有环境。一次 provider 配置检查确认了 Web client ID、原生 audience 和 client secret 签名均已就绪，且未暴露任何密钥。
 
-浏览器入口和 API 现在共用 `https://iap-dev.northwind.dev`。Tunnel 将认证、tRPC 和健康检查端点路由到 API 容器，将 Web 页面通过 `host.docker.internal:3001` 路由到 Mac 上现有的 Vite 服务；其他 `/api` 和 `/internal` 路径仍被屏蔽。被忽略的 `apps/web/.env.local` 把 `VITE_SERVER_URL` 和 `VITE_WEB_URL` 都设为这个 HTTPS origin。Vite 显式允许了这个开发主机名。见 [Tunnel 配置](../infra/cloudflare/README.md)。
+浏览器入口和 API 现在共用 `https://iap-dev.northwind.dev`。Tunnel 将认证、tRPC 和健康检查端点路由到 API 容器，将 Web 页面通过 `host.docker.internal:3001` 路由到 Mac 上现有的 Vite 服务；其他 `/api` 和 `/internal` 路径仍被屏蔽。被忽略的 `apps/web/.env.local` 把 `VITE_SERVER_URL` 和 `VITE_WEB_URL` 都设为这个 HTTPS origin。Vite 显式允许了这个开发主机名。
 
 真实浏览器从网站的 Apple 按钮进入了 Apple 账户登录页，使用的是预期的 Services ID、Return URL 和 `form_post` 响应模式。五个 Web OAuth 消息/API URL 测试通过。`/login`、`/api/auth/ok` 和 Apple provider 发现的公网检查通过，而 `/internal/metrics` 和 `/.env` 返回 404。证据位于 `/private/tmp/tips-apple-login-20260912/web/public-route-checks.json`。用户随后反馈 Apple 能回跳到网站，但要刷新几次才显示登录状态。这一反馈促成了下面的首响应修复；修复后仍需对真实 Apple 流程重新检查。
 

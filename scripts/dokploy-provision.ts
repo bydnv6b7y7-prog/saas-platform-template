@@ -37,6 +37,7 @@ import {
 import { stripeSecretMode } from "@northwind/env/stripe";
 import { productDeployment } from "@northwind/product/deployment";
 import { cloudflareEmailKeys, readCloudflareEmailConfiguration } from "@northwind/env/email";
+import { reportingDeploymentLines } from "@northwind/env/admin-deployment";
 import { appStoreDeploymentLines } from "@northwind/env/app-store-deployment";
 import {
   mergeEnvLines,
@@ -63,6 +64,7 @@ const IMAGE_TAG = process.env.DOCKER_IMAGE_TAG?.trim() || (await Bun.$`git rev-p
 const VITE_SERVER_URL = process.env.VITE_SERVER_URL;
 const VITE_WEB_URL = process.env.VITE_WEB_URL;
 const POLICY = parseDeployPolicy(process.env);
+const reportingEnvLines = reportingDeploymentLines(process.env);
 const POSTHOG_PROJECT_TOKEN = process.env.POSTHOG_PROJECT_TOKEN?.trim();
 const POSTHOG_HOST = (process.env.POSTHOG_HOST ?? POSTHOG_INGESTION_HOST).trim();
 const ANALYTICS_PRIVACY_MODE =
@@ -620,6 +622,7 @@ async function main() {
         ...prepaidEnvLines,
         ...appStoreEnvLines,
         ...posthogEnvLines,
+        ...reportingEnvLines,
         "APP_PROCESS_NAME=api",
       ].join("\n"),
       domain: { host: API_HOST, port: 3000 },

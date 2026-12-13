@@ -3,10 +3,16 @@ import { readFileSync } from "node:fs";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { Pool } from "pg";
+import { adminReadinessFields } from "./admin-readiness";
 
 const url = process.env.RESTORE_READINESS_TEST_DATABASE_URL;
 const probe = readFileSync(new URL("../../../scripts/verify-restored-schema.sql", import.meta.url), "utf8");
 const migrations = new URL("./migrations", import.meta.url).pathname;
+
+test("the standalone recovery probe checks the same reporting fields as the API", () => {
+  const fields = Array.from(probe.matchAll(/\('([a-z_]+)', '([a-z_]+)'\)/g), ([, table, field]) => [table, field]);
+  expect(fields).toEqual(adminReadinessFields.map(([table, field]) => [table, field]));
+});
 
 describe.skipIf(!url)("restore readiness for this release's actual migrations", () => {
   let pool: Pool;
@@ -16,7 +22,7 @@ describe.skipIf(!url)("restore readiness for this release's actual migrations", 
       throw new Error("Restore fixture requires its own local test database");
     }
     pool = new Pool({ connectionString: url });
-    await migrate(drizzle(pool), { migrationsFolder: migrations });
+    for (let run = 0; run < 2; run++) await migrate(drizzle(pool), { migrationsFolder: migrations });
   });
   afterAll(async () => { await pool?.end(); });
 
@@ -33,9 +39,28 @@ describe.skipIf(!url)("restore readiness for this release's actual migrations", 
     }
   });
 
+  test("incomplete audit schema cannot become ready", async () => {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("ALTER TABLE public.runtime_settings_audit DROP COLUMN reason");
+      expect((await client.query(probe)).rows).toEqual([]);
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+  });
+
   test.each([
     "public.session",
     "public.stored_object",
+    "public.feature_flags",
+    "public.admin_audit_log",
+    "public.feature_flags_audit",
+    "public.registration_fact",
+    "public.report_batch",
+    "public.report_entry",
+    "public.cleanup_review",
     "public.prepaid_ledger",
     "public.prepaid_subscription_grant",
     "mastra.ag_ui_events",

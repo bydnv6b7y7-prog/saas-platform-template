@@ -1,3 +1,4 @@
+import type { DeletionReceipt } from "@northwind/auth/admin-user-contract";
 import { Button } from "@northwind/ui/components/button";
 import { Card } from "@northwind/ui/components/card";
 import { useQueryClient } from "@tanstack/react-query";
@@ -18,16 +19,15 @@ const DELETED = [
   "Profile and account details",
   "Sign-in credentials and social account links",
   "Active sessions on every device",
-  "Assistant conversation history",
-  "Saved validations and private semantic queries",
-  "Share links",
+  "Private product records and signed-in feedback",
+  "Assistant history and uploads are cleaned up separately",
   "Usage counters and unexpired email codes",
 ];
 
 const RETAINED = [
-  "Billing and transaction records required for finance and compliance (anonymized)",
+  "Required billing and transaction records",
   "Apple purchase ownership records (anonymized tombstones)",
-  "Operational audit records",
+  "Operational audit records and limited cleanup references",
 ];
 
 function DeleteAccountPage() {
@@ -37,8 +37,14 @@ function DeleteAccountPage() {
   const [confirming, setConfirming] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
 
-  const handleDeleted = () => {
-    toast.success("Your account has been deleted.");
+  const handleDeleted = ({ scheduled, unconfirmed }: DeletionReceipt) => {
+    const card = scheduled ? ` ${scheduled} card subscriptions will stop at period end.` : "";
+    const apple = " Manage Apple subscriptions in the App Store.";
+    if (unconfirmed) {
+      toast.warning(`Account deleted.${card} ${unconfirmed} card cancellations are unconfirmed. Contact support.${apple}`, { duration: Infinity });
+    } else {
+      toast.success(`Account deleted.${card}${apple}`, { duration: 10000 });
+    }
     resetAnalyticsIdentity();
     queryClient.clear();
     void navigate({ to: "/login" });
@@ -81,17 +87,16 @@ function DeleteAccountPage() {
             ))}
           </ul>
           <p className="mt-4 text-sm leading-6 text-muted-foreground">
-            Records we must keep for legal, tax, and fraud-prevention reasons are
-            retained in anonymized form and are no longer linked to you.
+            Some billing and audit records retain account or transaction identifiers.
+            Access is restricted to authorized staff.
           </p>
         </Card>
 
         <Card className="p-6 sm:p-8">
           <h2 className="text-lg font-semibold tracking-tight">Subscriptions</h2>
           <p className="mt-4 text-sm leading-6 text-muted-foreground">
-            If you pay with a card, your subscription is automatically cancelled
-            at the end of the current billing period; it will not renew, and no
-            further action is needed.
+            We request that active card subscriptions stop at the end of the billing
+            period. If a cancellation cannot be confirmed, contact support to prevent further renewals.
           </p>
           <p className="mt-3 text-sm leading-6 text-muted-foreground">
             If you subscribed on iPhone or iPad, Apple manages that subscription

@@ -91,11 +91,23 @@ function AccountBillingPage() {
           Plan &amp; billing
         </h1>
         <p className="mt-3 max-w-2xl text-base leading-7 text-muted-foreground">
-          Review product access and billing details here. Stripe&apos;s customer portal manages any
-          paid subscription, including payment methods, invoices, and cancellation.
+          Manage card payments in Stripe and App Store subscriptions through Apple.
         </p>
       </header>
 
+      {billingStatus.data?.apple?.active && (
+        <Card className="mb-5 gap-3 p-6">
+          <h2 className="text-xl font-semibold">App Store · Pro</h2>
+          <p className="text-sm text-muted-foreground">
+            Access through {new Date(billingStatus.data.apple.validUntil!).toLocaleDateString()}.
+            {billingStatus.data.apple.stale && " Awaiting the latest verification."}
+            {currentSubscription && " Your card subscription is billed separately."}
+          </p>
+          <a className="w-fit text-sm font-medium underline underline-offset-4" href="https://apps.apple.com/account/subscriptions">
+            Manage Apple subscriptions
+          </a>
+        </Card>
+      )}
       {billingStatus.isLoading ? (
         <Skeleton className="h-64 rounded-2xl" />
       ) : billingStatus.isError ? (
@@ -186,7 +198,7 @@ function AccountBillingPage() {
             </Link>
           </div>
         </Card>
-      ) : hasAdminAccess ? (
+      ) : billingStatus.data?.apple?.active ? null : hasAdminAccess ? (
         <Card className="items-start p-6 sm:p-8">
           <ShieldCheck className="size-6 text-brand" aria-hidden="true" />
           <div>

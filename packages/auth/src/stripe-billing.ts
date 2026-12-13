@@ -5,13 +5,16 @@ import {
   type BillingCatalog,
   type BillingInterval,
 } from "@northwind/billing";
-import { db, eq, pool } from "@northwind/db";
+import { and, db, eq, pool } from "@northwind/db";
 import { createPrepaidStore } from "@northwind/db/prepaid";
-import { user } from "@northwind/db/schema/auth";
+import { subscription, user } from "@northwind/db/schema/auth";
+import { APIError } from "better-auth/api";
 import { stripeSecretMode } from "@northwind/env/stripe";
 import { stripe } from "@better-auth/stripe";
 import Stripe from "stripe";
 
+import { cancellationKey, reconcileDeletedCheckout } from "./stripe-deletion";
+import { createStripeReporting } from "./reporting/stripe";
 import { serverAnalytics } from "./analytics";
 import { createSubscriptionCredits } from "./subscription-credits";
 import { subscriptionUnitAmount } from "./subscription-price";
@@ -23,6 +26,7 @@ type StripeBillingEnvironment = {
   NODE_ENV?: string;
   /** production (default) runs on Live keys only; staging on test keys only, so it can never charge anyone. */
   DEPLOY_STAGE?: string;
+  STRIPE_REPORT_ACCOUNT_ID?: string;
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
   STRIPE_PRICE_PRO_MONTHLY?: string;
@@ -44,6 +48,7 @@ type StripeBillingConfiguration =
 
 export type StripeBillingService = {
   configured: boolean;
+  reporting?: ReturnType<typeof createStripeReporting>;
   client: Stripe | null;
   livemode: boolean | null;
   plugin: ReturnType<typeof stripe> | null;
@@ -184,13 +189,34 @@ export function createStripeBilling(
       return account?.id ?? null;
     },
   });
+  const reporting = configuration.livemode
+    ? createStripeReporting(db, stripeClient, configuration.priceIds, environment.STRIPE_REPORT_ACCOUNT_ID) : undefined;
   const plugin = stripe({
     stripeClient,
     stripeWebhookSecret: configuration.webhookSecret,
-    onEvent: credits.onEvent,
+    async onEvent(event) {
+      await reconcileDeletedCheckout(db, stripeClient, configuration.livemode, event)
+        .catch(() => {
+          // Stripe can retry an unconfirmed stop. Do not surface SDK details.
+          throw new Error("stripe.deleted_checkout_needs_review");
+        });
+      await credits.onEvent(event);
+      // Reporting failures never retry fulfillment. The day reconciliation recovers missed observations.
+      void reporting?.onEvent(event).catch(() => console.error("stripe.reporting_observation_failed"));
+    },
     subscription: {
       enabled: true,
       plans,
+      async getCheckoutSessionParams({ user: account, subscription: row }) {
+        // Better Auth has created or reused its local subscription by this point.
+        // Serializing against deletion ensures the checkout is either covered by
+        // the deletion proof or stopped before a Stripe session is created.
+        const [owner] = await db.select({ id: user.id }).from(user)
+          .innerJoin(subscription, eq(subscription.referenceId, user.id))
+          .where(and(eq(user.id, account.id), eq(subscription.id, row.id))).for("update", { of: user });
+        if (!owner) throw new APIError("FORBIDDEN", { message: "Sign in to start checkout." });
+        return {};
+      },
       ...serverAnalytics.subscriptionCallbacks,
     },
   });
@@ -210,15 +236,18 @@ export function createStripeBilling(
   return {
     configured: true as const,
     client: stripeClient,
+    reporting,
     livemode: configuration.livemode,
     plugin,
     reconcileSubscriptionCredits: credits.reconcile,
     async cancelSubscriptionAtPeriodEnd(
       stripeSubscriptionId: string,
     ): Promise<void> {
-      await stripeClient.subscriptions.update(stripeSubscriptionId, {
+      const confirmed = await stripeClient.subscriptions.update(stripeSubscriptionId, {
         cancel_at_period_end: true,
-      });
+      }, { idempotencyKey: cancellationKey(stripeSubscriptionId) });
+      if (confirmed.id !== stripeSubscriptionId || confirmed.livemode !== configuration.livemode ||
+        (!confirmed.cancel_at_period_end && confirmed.status !== "canceled")) throw new Error("Stripe cancellation not confirmed");
     },
     async getCatalog(): Promise<BillingCatalog> {
       const now = Date.now();

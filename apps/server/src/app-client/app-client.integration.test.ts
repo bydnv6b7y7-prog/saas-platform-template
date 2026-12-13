@@ -71,11 +71,11 @@ if (!url || process.env.APP_FEEDBACK_TEST_CHILD !== "1") {
       if (!exists.rows[0].name) {
         // The reviewed migration statements in order, exactly as a deployment applies them.
         const { applyMigrationsFor } = await import("@northwind/db/testing");
-        await applyMigrationsFor(connection.pool, ["app_client_config", "app_client_config_audit", "app_feedback", "app_feedback_attachment", "app_feedback_screenshot"]);
+        await applyMigrationsFor(connection.pool, ["app_client_config", "app_client_config_audit", "app_feedback", "app_feedback_attachment", "app_feedback_screenshot", "admin_audit_log"]);
       }
     });
     beforeEach(async () => {
-      await connection.pool.query('TRUNCATE app_client_config, app_client_config_audit, app_feedback, app_feedback_screenshot, "user" CASCADE');
+      await connection.pool.query('TRUNCATE app_client_config, app_client_config_audit, app_feedback, app_feedback_screenshot, admin_audit_log, "user" CASCADE');
     });
     afterAll(async () => {
       const directory = new URL("../../../../.tmp/app-feedback/", import.meta.url);
@@ -585,6 +585,20 @@ if (!url || process.env.APP_FEEDBACK_TEST_CHILD !== "1") {
       expect((await admin().appFeedback.list({ status: "new" })).items.map((item) => item.id)).toEqual([ids[2], ids[1]]);
       expect((await admin().appFeedback.list({ status: "done" })).items.map((item) => item.id)).toEqual([ids[0]]);
       expect((await admin().appFeedback.detail({ id: ids[0]! })).handledAt).not.toBeNull();
+      await Promise.all(["operator", "reader-2"].map((actor) =>
+        admin(actor, "support").appFeedback.setStatus({ id: ids[1]!, status: "done" })));
+      const history = await connection.pool.query(
+        "SELECT actor_id FROM admin_audit_log WHERE resource_id = $1 AND action = 'set_status'", [ids[1]]);
+      expect(history.rows).toHaveLength(1);
+      const current = await connection.pool.query("SELECT handled_by FROM app_feedback WHERE id=$1", [ids[1]]);
+      expect(current.rows[0].handled_by).toBe(history.rows[0].actor_id);
+      await connection.pool.query("ALTER TABLE admin_audit_log ADD CONSTRAINT reject_feedback CHECK (resource_type <> 'feedback') NOT VALID");
+      try {
+        await expect(admin().appFeedback.setStatus({ id: ids[2]!, status: "done" })).rejects.toThrow();
+        expect((await admin().appFeedback.detail({ id: ids[2]! })).status).toBe("new");
+      } finally {
+        await connection.pool.query("ALTER TABLE admin_audit_log DROP CONSTRAINT reject_feedback");
+      }
       await admin().appFeedback.setStatus({ id: ids[0]!, status: "new" });
       expect((await admin().appFeedback.detail({ id: ids[0]! })).handledAt).toBeNull();
       await expect(admin().appFeedback.setStatus({ id: crypto.randomUUID(), status: "done" })).rejects.toMatchObject({ code: "NOT_FOUND" });

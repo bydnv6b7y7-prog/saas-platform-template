@@ -9,7 +9,7 @@ import {
 } from "@northwind/product/assistant-contracts";
 import { Button } from "@northwind/ui/components/button";
 import { useHumanInTheLoop, useRenderTool } from "@copilotkit/react-core/v2";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Paperclip } from "lucide-react";
 import { useState } from "react";
@@ -91,11 +91,11 @@ export function NotesPageTools() {
         );
       }
       return <ConfirmNote draft={props.args} onDone={async (outcome) => {
-        await props.respond(outcome);
         if (outcome.ok) {
           captureAnalytics("note_created", { source: "assistant", has_attachment: false });
-          await queryClient.invalidateQueries({ queryKey: trpc.notes.pathKey() });
+          void queryClient.invalidateQueries({ queryKey: trpc.notes.pathKey() });
         }
+        await props.respond(outcome);
       }} save={(draft) => client.notes.create.mutate({ ...draft, attachmentId: null })} />;
     },
   }, [client, queryClient, trpc]);
@@ -108,24 +108,39 @@ function ConfirmNote({ draft, save, onDone }: {
   save: (draft: z.infer<typeof createNoteInputSchema>) => Promise<{ id: string }>;
   onDone: (outcome: CreateNoteResult) => Promise<void>;
 }) {
-  const [state, setState] = useState<"ask" | "saving" | "failed">("ask");
+  const trpc = useTRPC();
+  const access = useQuery(trpc.notes.canCreate.queryOptions(undefined, { staleTime: 0, retry: false }));
+  const [state, setState] = useState<"ask" | "saving" | "failed" | "saved">("ask");
   const confirm = async () => {
+    if (!access.data || access.isError || state === "saving" || state === "saved") return;
     setState("saving");
+    let saved;
     try {
-      const { id } = await save(draft);
-      await onDone({ ok: true, id });
-    } catch {
+      saved = await save(draft);
+    } catch (error) {
+      if ((error as Error).message === "creation_disabled") void access.refetch();
       setState("failed");
+      return;
+    }
+    // A broken assistant stream after persistence must never offer a second save.
+    setState("saved");
+    try {
+      await onDone({ ok: true, id: saved.id });
+    } catch {
+      // The note is already visible in My notes.
     }
   };
   return (
     <Card label="Draft note">
       <p className="font-medium">{draft.title}</p>
       {draft.body && <p className="mt-1 whitespace-pre-wrap text-muted-foreground">{draft.body}</p>}
-      {state === "failed" && <p role="alert" className="mt-2 text-destructive">The note could not be saved. Try again or discard it.</p>}
+      {state === "saved" && <p role="status">Saved to My notes.</p>}
+      {access.isError && <p role="alert">Could not check access. <Button variant="link" onClick={() => access.refetch()}>Try again</Button></p>}
+      {access.data === false && <p role="status">Creating notes is currently disabled.</p>}
+      {state === "failed" && access.data && <p role="alert" className="mt-2 text-destructive">The note could not be saved. Try again or discard it.</p>}
       <div className="mt-3 flex gap-2">
-        <Button size="sm" onClick={confirm} disabled={state === "saving"}>{state === "saving" ? "Saving…" : "Save note"}</Button>
-        <Button size="sm" variant="outline" disabled={state === "saving"} onClick={() => onDone({ ok: false, code: "declined" })}>Discard</Button>
+        <Button size="sm" onClick={confirm} disabled={!access.data || access.isError || state === "saving" || state === "saved"}>{state === "saving" ? "Saving…" : "Save note"}</Button>
+        <Button size="sm" variant="outline" disabled={state === "saving" || state === "saved"} onClick={() => onDone({ ok: false, code: "declined" })}>Discard</Button>
       </div>
     </Card>
   );

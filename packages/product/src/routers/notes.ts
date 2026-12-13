@@ -1,4 +1,5 @@
 import { adminProcedure, protectedProcedure, router } from "@northwind/api";
+import { booleanGate } from "@northwind/api/routers/feature-flags";
 import { createUploadRouter } from "@northwind/api/routers/uploads";
 import { userObjects } from "@northwind/api/user-objects";
 import { and, db, desc, eq, sql } from "@northwind/db";
@@ -6,10 +7,17 @@ import { storedObject } from "@northwind/db/schema/stored-object";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 
-import { NOTE_LIMITS, newNoteSchema, noteAttachments } from "../notes";
+import { NOTE_CREATION_GATE, NOTE_LIMITS, newNoteSchema, noteAttachments, type NewNote } from "../notes";
 import { note } from "../schema/notes";
 
-/** The user's notes, newest first; shared by the page and the assistant's read-only tool. */
+export class NoteDomainError extends Error {
+  constructor(readonly reason: "attachment_unavailable" | "too_many_notes" | "creation_disabled" | "not_found") {
+    super(reason);
+    this.name = "NoteDomainError";
+  }
+}
+
+/** The user's notes, newest first; shared by the page, REST API, and the assistant's read-only tool. */
 export async function readNotes(userId: string, limit: number = NOTE_LIMITS.perUser) {
   return db.select({
     id: note.id,
@@ -25,40 +33,78 @@ export async function readNotes(userId: string, limit: number = NOTE_LIMITS.perU
     .limit(limit);
 }
 
+type NoteAuthor = { id: string; role?: string | null };
+
+function canCreateNote(user: NoteAuthor, platform: "web" | "api") {
+  return booleanGate(NOTE_CREATION_GATE, user, platform, true);
+}
+
+/** Creates an owned note after confirming any attached upload and enforcing the per-user note cap. */
+export async function createOwnedNote(user: NoteAuthor, input: NewNote, platform: "web" | "api"): Promise<{ id: string }> {
+  if (!await canCreateNote(user, platform)) throw new NoteDomainError("creation_disabled");
+  const userId = user.id;
+  // confirm() is idempotent and checks owner, purpose and bytes: only a real upload of this user's can be attached.
+  if (input.attachmentId && !await userObjects.confirm(userId, noteAttachments, input.attachmentId)) {
+    throw new NoteDomainError("attachment_unavailable");
+  }
+  const [counted] = await db.select({ total: sql<number>`count(*)::int` }).from(note).where(eq(note.userId, userId));
+  if ((counted?.total ?? 0) >= NOTE_LIMITS.perUser) {
+    throw new NoteDomainError("too_many_notes");
+  }
+  try {
+    const [created] = await db.insert(note).values({ userId, ...input }).returning({ id: note.id });
+    return created!;
+  } catch (error) {
+    // The unique attachment_id: one upload belongs to one note.
+    if ((error as { cause?: { code?: string } }).cause?.code === "23505") {
+      throw new NoteDomainError("attachment_unavailable");
+    }
+    throw error;
+  }
+}
+
+/** Deletes an owned note and releases any attached object in the same transaction. */
+export async function deleteOwnedNote(userId: string, id: string): Promise<void> {
+  const deleted = await db.transaction(async (transaction) => {
+    const [row] = await transaction.delete(note)
+      .where(and(eq(note.id, id), eq(note.userId, userId)))
+      .returning({ attachmentId: note.attachmentId });
+    // Released in the same transaction: the attachment is deleted from storage at the next clean-up.
+    if (row?.attachmentId) await userObjects.release([row.attachmentId], transaction);
+    return row !== undefined;
+  });
+  if (!deleted) throw new NoteDomainError("not_found");
+}
+
 export const notesRouter = router({
   list: protectedProcedure.query(({ ctx }) => readNotes(ctx.session.user.id)),
 
+  canCreate: protectedProcedure.query(({ ctx }) => canCreateNote(ctx.session.user, "web")),
+
   create: protectedProcedure.input(newNoteSchema).mutation(async ({ ctx, input }) => {
-    const userId = ctx.session.user.id;
-    // confirm() is idempotent and checks owner, purpose and bytes: only a real upload of this user's can be attached.
-    if (input.attachmentId && !await userObjects.confirm(userId, noteAttachments, input.attachmentId)) {
-      throw new TRPCError({ code: "BAD_REQUEST", message: "attachment_unavailable" });
-    }
-    const [counted] = await db.select({ total: sql<number>`count(*)::int` }).from(note).where(eq(note.userId, userId));
-    if ((counted?.total ?? 0) >= NOTE_LIMITS.perUser) throw new TRPCError({ code: "FORBIDDEN", message: "too_many_notes" });
     try {
-      const [created] = await db.insert(note).values({ userId, ...input }).returning({ id: note.id });
-      return created!;
+      return await createOwnedNote(ctx.session.user, input, "web");
     } catch (error) {
-      // The unique attachment_id: one upload belongs to one note.
-      if ((error as { cause?: { code?: string } }).cause?.code === "23505") {
-        throw new TRPCError({ code: "BAD_REQUEST", message: "attachment_unavailable" });
+      if (error instanceof NoteDomainError) {
+        throw new TRPCError({
+          code: error.reason === "too_many_notes" || error.reason === "creation_disabled" ? "FORBIDDEN" : "BAD_REQUEST",
+          message: error.reason,
+        });
       }
       throw error;
     }
   }),
 
   delete: protectedProcedure.input(z.object({ id: z.uuid() })).mutation(async ({ ctx, input }) => {
-    const deleted = await db.transaction(async (transaction) => {
-      const [row] = await transaction.delete(note)
-        .where(and(eq(note.id, input.id), eq(note.userId, ctx.session.user.id)))
-        .returning({ attachmentId: note.attachmentId });
-      // Released in the same transaction: the attachment is deleted from storage at the next clean-up.
-      if (row?.attachmentId) await userObjects.release([row.attachmentId], transaction);
-      return row !== undefined;
-    });
-    if (!deleted) throw new TRPCError({ code: "NOT_FOUND" });
-    return { ok: true };
+    try {
+      await deleteOwnedNote(ctx.session.user.id, input.id);
+      return { ok: true };
+    } catch (error) {
+      if (error instanceof NoteDomainError && error.reason === "not_found") {
+        throw new TRPCError({ code: "NOT_FOUND" });
+      }
+      throw error;
+    }
   }),
 
   attachments: createUploadRouter(noteAttachments),

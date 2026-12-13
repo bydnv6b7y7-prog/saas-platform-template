@@ -11,6 +11,7 @@ import { resolve4 } from "node:dns/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { productWorker } from "@northwind/product/deployment-worker";
 
+import { reportingDeploymentLines } from "@northwind/env/admin-deployment";
 import { buildProductionDoctorConfigEnv, parseDeployPolicy } from "./deploy-config";
 import { preflight } from "./storage-cors";
 
@@ -347,6 +348,14 @@ async function deployChecks(): Promise<Check[]> {
   checks.push(...await storageChecks(env, services, env.VITE_WEB_URL));
   checks.push(...await modelChecks(env, services));
   checks.push(...configurationChecks(prodConfigEnv, services, env.VITE_SERVER_URL!).filter((check) => check.name !== "BETTER_AUTH_SECRET" || env.BETTER_AUTH_SECRET));
+  try {
+    const lines = reportingDeploymentLines(env);
+    checks.push({ section: services, name: "Admin reporting", status: lines.length ? "ok" : "off",
+      detail: lines.length ? "server settings validated locally, provider connection unverified" : "optional settings absent" });
+  } catch (error) {
+    checks.push({ section: services, name: "Admin reporting", status: "fail",
+      detail: error instanceof Error ? error.message : "invalid reporting settings" });
+  }
   if (policy.required.has("posthog") && !env.POSTHOG_PROJECT_TOKEN?.trim()) {
     checks.push({ section: services, name: "Analytics (PostHog)", status: "fail", detail: "required by REQUIRED_INTEGRATIONS but not configured" });
   }

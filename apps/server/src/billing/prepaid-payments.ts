@@ -42,7 +42,7 @@ interface PaymentDependencies {
 const defaults: PaymentDependencies = {
   async getUser(headers) {
     const session = await auth.api.getSession({ headers });
-    if (!session) return null;
+    if (!session || session.session.impersonatedBy) return null;
     const [account] = await db
       .select({ id: user.id, customerId: user.stripeCustomerId })
       .from(user)
@@ -163,6 +163,17 @@ function ordersFrom(store: PrepaidStore, stripe: Stripe, livemode: boolean) {
           receipt.status === "complete" &&
           (!order.paymentIntentId || order.paymentIntentId === intent),
       );
+      const payment = {
+        id: order.id,
+        sessionId: receipt.id,
+        paymentIntentId: intent,
+        amountCents: order.amountCents,
+        currency: order.currency,
+        customerId: objectId(receipt.customer),
+      };
+      // A verified payment survives a failed adjustment read. Granting remains a
+      // separate, idempotent transaction after refund and dispute checks.
+      if (!order.paid) await store.confirmPayment(payment);
       if (!order.paid || reconcile)
         await adjustments(
           order,
@@ -172,14 +183,7 @@ function ordersFrom(store: PrepaidStore, stripe: Stripe, livemode: boolean) {
             ? receipt.payment_intent
             : undefined,
         );
-      await store.fulfill({
-        id: order.id,
-        sessionId: receipt.id,
-        paymentIntentId: intent,
-        amountCents: order.amountCents,
-        currency: order.currency,
-        customerId: objectId(receipt.customer),
-      });
+      await store.fulfill(payment);
       return { orderId: order.id, status: "paid" as const, url: null };
     }
     let expired = receipt.status === "expired";
@@ -457,6 +461,9 @@ export function createPrepaidPaymentsApp(overrides: Partial<PaymentDependencies>
       return c.json({ error: "signature" }, 400);
     }
     await ordersFrom(deps.store(), stripe, livemode).webhook(event);
+    if (stripe === stripeBilling.client) {
+      void stripeBilling.reporting?.onEvent(event).catch(() => console.error("stripe.pack_reporting_observation_failed"));
+    }
     return c.json({ received: true });
   });
   return app;

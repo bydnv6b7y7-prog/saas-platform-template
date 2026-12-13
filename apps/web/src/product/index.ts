@@ -9,7 +9,7 @@ import type { ComponentType, LazyExoticComponent } from "react";
 
 import type { SitemapEntry } from "@/lib/sitemap";
 
-import "./analytics";
+export { productEventProperties } from "./analytics";
 
 type ProductLink = { to: NonNullable<LinkProps["to"]>; label: string; icon: LucideIcon };
 
@@ -23,7 +23,7 @@ export const productNavLinks: readonly ProductLink[] = [{ to: "/", label: "Home"
 export const productAccountLinks: readonly ProductLink[] = [];
 
 /** Admin landing page and product Admin tabs (placed before the platform tabs). */
-export const productAdminHome = "/admin/users" as const;
+export const productAdminHome = "/admin" as const;
 export const productAdminLinks: readonly ProductLink[] = [{ to: "/admin/notes", label: "Notes", icon: NotebookPen }];
 
 /** Footer links next to Pricing / Privacy / Terms. */

@@ -126,6 +126,22 @@ describe("analytics URL sanitization", () => {
     expect(sanitizeAnalyticsUrl("javascript:private-value")).toBe("redacted");
   });
 
+  test("only approved event fields reach the SDK and admin locations are redacted", () => {
+    const sensitive = { email: "never", order_id: "never", search: "never", text: "never",
+      nested: { secret: "never" }, utm_source: "unsafe@private.invalid", $current_url: "/admin/users?email=never" };
+    const message = {
+      event: "note_created", uuid: "00000000-0000-4000-8000-000000000000",
+      properties: { ...sensitive, source: "page", has_attachment: true, distinct_id: "member" },
+      $set: sensitive, $set_once: sensitive,
+    };
+    const safe = sanitizeAnalyticsCapture(message);
+    expect(safe?.properties).toEqual({ definition_version: 1, source: "page", has_attachment: true, distinct_id: "member", $current_url: "redacted" });
+    expect(JSON.stringify(safe)).not.toMatch(/never|order_id|email|unsafe|admin/);
+    expect(sanitizeAnalyticsCapture({ ...message, event: "unregistered_event" })).toBeNull();
+    expect(sanitizeAnalyticsCapture({ ...message, event: "$identify",
+      properties: { $anon_distinct_id: "visitor", email: "never" } })?.properties).toEqual({ $anon_distinct_id: "visitor" });
+  });
+
   test("sanitizes URL properties without disabling browser GeoIP enrichment", () => {
     const sanitized = sanitizeAnalyticsCapture({
       uuid: "00000000-0000-4000-8000-000000000000",

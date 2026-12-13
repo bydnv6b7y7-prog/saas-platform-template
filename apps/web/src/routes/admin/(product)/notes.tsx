@@ -3,7 +3,6 @@ import { Skeleton } from "@northwind/ui/components/skeleton";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 
-import { AdminNav } from "@/components/admin/admin-nav";
 import { formatEnUsNumber } from "@/lib/format";
 import { useTRPC } from "@/utils/trpc";
 
@@ -24,11 +23,9 @@ function AdminNotesPage() {
   ] : [];
 
   return (
-    <div className="page-shell max-w-5xl">
-      <AdminNav />
+    <div className="min-w-0">
       <header className="mb-7">
-        <p className="text-sm font-medium text-brand">Administration</p>
-        <h1 className="mt-1 text-3xl font-semibold tracking-[-0.04em] sm:text-5xl">Notes</h1>
+          <h1 className="mt-1 text-3xl font-semibold tracking-[-0.04em] sm:text-3xl">Notes</h1>
         <p className="mt-3 max-w-2xl text-base leading-7 text-muted-foreground">
           Usage of the notes example. Contents stay private to each user.
         </p>

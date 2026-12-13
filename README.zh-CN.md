@@ -22,7 +22,7 @@
 | 支付 | Stripe Checkout 与 Customer Portal 订阅（Pro 月付 / 年付）；App Store 内购订阅；两者共用一套权益判断 | `packages/billing`、`packages/better-auth-app-store` |
 | 文件上传 | Cloudflare R2（或任意 S3 API）：浏览器直传到桶；每种上传用途声明文件类型、大小上限和 Free / Pro 配额；按文件内容校验类型，每小时清理 | `packages/api/src/object-storage.ts`、`user-objects.ts`、`routers/uploads.ts` |
 | AI 助手 | Mastra agent + CopilotKit：流式运行且刷新不中断、私有对话历史、工具结果渲染为卡片、需用户确认的操作、按套餐限额；支持 DeepSeek、OpenRouter 或任意 OpenAI 兼容模型 | `apps/server/src/mastra`、`apps/web/src/components/copilot` |
-| 管理后台 | 用户与角色、助手额度（带审计）、App Store 诊断与测试通知、iOS App 远程设置、反馈收件箱、你自己的业务页签 | `apps/web/src/routes/admin`、`packages/api` |
+| 管理后台 | 经营总览、Stripe 与 Apple 营收和交易、订阅与点包异常、用户与角色、功能开关、设置、反馈、审计和业务页 | `apps/web/src/routes/admin`、`packages/api` |
 | iOS App 支持 | 远程设置、带截图的应用内反馈、评分提示 | `apps/server/src/app-client` |
 | 数据分析 | PostHog，按地区征求同意、注册 / 购买来源归因、服务端转化事件 | `packages/analytics` |
 | 质量门禁 | 类型检查、单元测试、PostgreSQL 集成测试、平台 / 业务边界检查、使用脚本化 AI 模型的端到端浏览器测试、无障碍（axe）检查 | `scripts/`、`test/e2e` |
@@ -95,7 +95,8 @@ bun run dev               # Web http://localhost:3001，API http://localhost:300
 | Stripe 订阅 | 创建 Pro 商品及月付、年付两个价格；添加 webhook `https://<API 域名>/api/auth/stripe/webhook`，事件为 `checkout.session.completed` 与 `customer.subscription.created / updated / deleted`；配置 Customer Portal（发票、支付方式、到期取消、在两个价格间切换）。测试模式和正式模式各做一遍 | [订阅](docs/subscriptions.zh-CN.md) |
 | 文件上传（R2） | 创建一个 bucket 和一个仅限该 bucket 的 Object Read & Write token；然后运行 `bun run storage:cors --deploy` 设置 bucket 的 CORS 规则（token 无权设置时，它会打印 JSON，粘贴到 bucket 设置里即可） | [对象存储](docs/object-storage.zh-CN.md) |
 | Google / GitHub / Apple 登录 | 创建 OAuth 应用；回调地址 `https://<API 域名>/api/auth/callback/{google,github,apple}`。Apple 网页登录还需要一个配置了你的域名和该回调地址的 Services ID | [登录](docs/native-ios-auth.zh-CN.md) |
-| PostHog | 创建项目；为服务端和浏览器设置项目 token；在 `packages/env/src/posthog-hosts.ts` 填写你的反向代理地址 | [分析](docs/analytics.zh-CN.md) |
+| PostHog | 创建项目；为服务端和浏览器设置项目 token；在 `packages/env/src/posthog-hosts.ts` 填写你的反向代理地址 | [Admin 新装与验收](docs/admin-implementation.zh-CN.md) | 空库初始化、权限、日结核对、PostHog 端点、删号复核 |
+| [分析](docs/analytics.zh-CN.md) |
 | App Store 订阅 | 在 `packages/env/src/apple-application.ts` 描述你的 App（Bundle ID、Apple ID、订阅组、商品）；创建 In-App Purchase 密钥；为 Production 与 Sandbox 设置服务器通知地址 `https://<API 域名>/api/auth/app-store/notifications`（V2）；在 Admin → Settings 发送一次测试通知 | [App Store](docs/app-store-subscriptions.zh-CN.md) |
 
 想在某个集成缺失时拒绝发布，把它加入 `REQUIRED_INTEGRATIONS`。`DEPLOY_STAGE=staging` 只接受 Stripe 测试密钥，

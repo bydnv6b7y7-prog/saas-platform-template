@@ -1,4 +1,5 @@
 import { adminAccess } from "@northwind/auth/admin";
+import type { AdminPermissionRequest } from "@northwind/auth/admin-access-control";
 import { initTRPC, TRPCError } from "@trpc/server";
 
 import type { Context } from "./context";
@@ -15,6 +16,9 @@ export const t = initTRPC.context<Context>().create({
     };
   },
 });
+
+export type { BehaviorMetric, ProductAction } from "./posthog-aggregates";
+export type { inferRouterOutputs } from "@trpc/server";
 
 export const router = t.router;
 
@@ -38,15 +42,28 @@ const requireSession = t.middleware(({ ctx, next }) => {
 
 export const protectedProcedure = publicProcedure.use(requireSession);
 
-function assertAdminAccess(user: NonNullable<Context["session"]>["user"]): void {
-  if (adminAccess.allows(user)) return;
-  throw new TRPCError({
-    code: "FORBIDDEN",
-    message: "Administrator access required",
-  });
-}
-
-export const adminProcedure = protectedProcedure.use(({ ctx, next }) => {
-  assertAdminAccess(ctx.session.user);
+const adminSession = protectedProcedure.use(({ ctx, next }) => {
+  if (ctx.session.session?.impersonatedBy) {
+    throw new TRPCError({ code: "FORBIDDEN", message: "Exit impersonation to manage the application." });
+  }
   return next({ ctx });
 });
+
+export const adminProcedure = adminSession.use(({ ctx, next }) => {
+  if (!adminAccess.allows(ctx.session.user)) {
+    throw new TRPCError({ code: "FORBIDDEN", message: "Administrator access required" });
+  }
+  return next({ ctx });
+});
+
+export function requireAdminPermission(permissions: AdminPermissionRequest) {
+  return adminSession.use(({ ctx, next }) => {
+    if (adminAccess.hasPermission(ctx.session.user, permissions)) {
+      return next({ ctx });
+    }
+    throw new TRPCError({
+      code: "FORBIDDEN",
+      message: "Insufficient administrator permission",
+    });
+  });
+}

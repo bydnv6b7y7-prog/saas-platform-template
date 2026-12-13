@@ -4,7 +4,7 @@ export const billingIntervals = ["month", "year"] as const;
 
 export const assistantPlans = ["free", "pro"] as const;
 
-export const accessSources = ["free", "subscription", "admin"] as const;
+export const accessSources = ["free", "subscription", "apple", "admin"] as const;
 
 export type AssistantPlan = (typeof assistantPlans)[number];
 
@@ -80,6 +80,12 @@ export const billingCatalogSchema = z.discriminatedUnion("configured", [
 export type BillingCatalog = z.infer<typeof billingCatalogSchema>;
 
 export const userBillingStatusSchema = z.object({
+  /** Separate from the Stripe projection used for portal access and monthly points. */
+  apple: z.object({
+    active: z.boolean(),
+    validUntil: z.iso.datetime().nullable(),
+    stale: z.boolean(),
+  }).optional(),
   configured: z.boolean(),
   accessSource: z.enum(accessSources).default("free"),
   subscription: z
@@ -146,19 +152,38 @@ export function planLabel(plan: string): string {
   return Object.values(paidPlans).find((candidate) => candidate.id === plan)?.label ?? "Pro";
 }
 
-export function grantsPaidAccess(subscription: SubscriptionSnapshot): boolean {
+export function grantsPaidAccess(subscription: SubscriptionSnapshot, now = Date.now()): boolean {
   return (
     entitlementStatuses.has(subscription.status) &&
+    (subscription.periodEnd == null || dateValue(subscription.periodEnd) > now) &&
     getBillingIntervalForPlan(subscription.plan) !== null
   );
 }
 
 export function canStartCheckout(status: UserBillingStatus): boolean {
   return (
-    status.accessSource !== "admin" &&
+    status.accessSource === "free" &&
     status.configured &&
     status.subscription === null
   );
+}
+
+export function withAppleAccess(
+  status: UserBillingStatus,
+  source: { environment: string; entitlements: readonly {
+    key: string; active: boolean; validUntil: string | null; stale: boolean;
+  }[] } | null,
+  now = Date.now(),
+): UserBillingStatus {
+  if (source?.environment !== "Production") return status;
+  const pro = source.entitlements.find((item) => item.key === "pro");
+  if (!pro) return status;
+  const active = pro.active && pro.validUntil !== null && Date.parse(pro.validUntil) > now;
+  return {
+    ...status,
+    apple: { active, validUntil: pro.validUntil, stale: pro.stale },
+    accessSource: active && status.accessSource === "free" ? "apple" : status.accessSource,
+  };
 }
 
 export function withAdminAccess(status: UserBillingStatus): UserBillingStatus {
@@ -168,11 +193,13 @@ export function withAdminAccess(status: UserBillingStatus): UserBillingStatus {
 export function summarizeBillingStatus(
   subscriptions: readonly SubscriptionSnapshot[],
   configured = true,
+  now = Date.now(),
 ): UserBillingStatus {
   const current = subscriptions
     .filter(isManagedSubscription)
     .sort((left, right) => {
       return (
+        Number(grantsPaidAccess(right, now)) - Number(grantsPaidAccess(left, now)) ||
         statusPriority(left.status) - statusPriority(right.status) ||
         dateValue(right.periodEnd) - dateValue(left.periodEnd)
       );
@@ -185,7 +212,7 @@ export function summarizeBillingStatus(
   const declaredInterval = billingIntervals.find(
     (interval) => interval === current.billingInterval,
   );
-  const grantsAccess = grantsPaidAccess(current);
+  const grantsAccess = grantsPaidAccess(current, now);
   return {
     configured,
     accessSource: grantsAccess ? "subscription" : "free",
