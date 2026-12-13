@@ -136,6 +136,39 @@ const png = (length: number) => {
     expect(await store.releaseOwned("alice", purpose, [aliceObj.id])).toBe(0);
   });
 
+  test("cleanup claims expired uploads before external deletion, including failed attempts", async () => {
+    const { id } = await upload("alice");
+    clock = new Date(clock.getTime() + 3_601_000);
+    const remove = storage.delete.bind(storage);
+    let accepted: boolean | undefined;
+    storage.delete = async () => {
+      accepted = Boolean(await store.confirm("alice", purpose, id));
+      throw new Error("Retry this deletion");
+    };
+    expect(await store.purge()).toEqual({ deleted: 0, failed: 1 });
+    expect(accepted).toBe(false);
+    expect((await store.usage("alice", purpose, "free")).objects).toBe(0);
+    expect(await store.confirm("alice", purpose, id)).toBeNull();
+    storage.delete = remove;
+    expect(await store.purge()).toEqual({ deleted: 1, failed: 0 });
+  });
+
+  test("confirmation rechecks ownership after inspecting bytes and protects successful uploads", async () => {
+    const kept = await upload("alice");
+    const expiring = await upload("alice");
+    expect(await store.confirm("alice", purpose, kept.id)).not.toBeNull();
+    const read = storage.readPrefix.bind(storage);
+    storage.readPrefix = async (key, count) => {
+      const bytes = await read(key, count);
+      clock = new Date(clock.getTime() + 3_601_000);
+      expect(await store.purge()).toEqual({ deleted: 1, failed: 0 });
+      return bytes;
+    };
+    expect(await store.confirm("alice", purpose, expiring.id)).toBeNull();
+    expect(await store.viewUrl("alice", purpose, kept.id)).not.toBeNull();
+    expect(storage.objects.size).toBe(1);
+  });
+
   test("released, orphaned by account deletion, or never confirmed: the clean-up deletes object and row", async () => {
     const kept = await upload("alice", 100, "pro");
     await store.confirm("alice", purpose, kept.id);
