@@ -1,6 +1,6 @@
 import { adminAccess } from "@northwind/auth/admin";
 import { appStoreBilling, enabledSocialProviderIds, stripeBilling } from "@northwind/auth";
-import { and, db, desc, eq, or, sql } from "@northwind/db";
+import { and, db, desc, eq, or, sql, type SQL } from "@northwind/db";
 import { reportEntry } from "@northwind/db/schema/admin-reporting";
 import { user } from "@northwind/db/schema/auth";
 import { featureFlags } from "@northwind/db/schema/feature-flags";
@@ -17,7 +17,7 @@ const sales = requireAdminPermission({ reports: ["sales"] });
 const growth = requireAdminPermission({ reports: ["growth"] });
 const transactions = requireAdminPermission({ reports: ["transactions"] });
 
-export function overdueOrderQuery(packs: boolean) {
+export function overdueOrderQuery(packs: boolean): SQL {
   return sql`with awaiting as (
     select o.id, u.id as "userId",
       case when o.confirmed_at is null then 'overdue' else 'uncredited' end as state,

@@ -9,22 +9,22 @@
     "catalog": {
       "dotenv": "^18.0.10",
       "zod": "^4.6.7",
-      "typescript": "^7.0.2",
-      "@types/bun": "^1.4.5",
-      "hono": "^4.13.24",
-      "@trpc/server": "^11.31.3",
-      "better-auth": "1.7.30",
-      "@better-auth/stripe": "1.7.30",
-      "stripe": "23.1.0",
+      "typescript": "^7.1.2",
+      "@types/bun": "^1.5.0",
+      "hono": "^4.13.28",
+      "@trpc/server": "^11.37.2",
+      "better-auth": "1.7.32",
+      "@better-auth/stripe": "1.7.32",
+      "stripe": "23.4.0",
       "drizzle-orm": "^0.45.4",
-      "jose": "^6.2.18",
-      "lucide-react": "^1.81.0",
+      "jose": "^6.3.1",
+      "lucide-react": "^1.96.0",
       "next-themes": "^0.4.6",
       "react": "^19.3.1",
       "react-dom": "^19.3.1",
       "sonner": "^2.0.8",
-      "@trpc/client": "^11.31.3",
-      "@types/react": "^19.3.3",
+      "@trpc/client": "^11.37.2",
+      "@types/react": "^19.3.4",
       "@types/react-dom": "^19.3.0",
       "tailwindcss": "^4.3.5"
     }
@@ -69,7 +69,7 @@
     "product": "cd apps/server && bun run product",
     "openapi:export": "cd apps/server && bun run openapi:export",
     "openapi:check": "cd apps/server && bun run openapi:check",
-    "check:unused": "bunx knip@5.88.1 --no-progress"
+    "check:unused": "bunx knip@6.58.0 --no-progress"
   },
   "dependencies": {
     "@northwind/env": "workspace:*",
@@ -81,9 +81,9 @@
     "@types/bun": "catalog:",
     "aws4fetch": "^1.0.20",
     "axe-core": "4.14.1",
-    "playwright": "1.65.1",
-    "turbo": "^2.11.13",
+    "playwright": "1.66.1",
+    "turbo": "^2.11.17",
     "typescript": "catalog:"
   },
-  "packageManager": "bun@1.4.5"
+  "packageManager": "bun@1.5.0"
 }

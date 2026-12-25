@@ -214,6 +214,7 @@ const posthog = env.POSTHOG_PROJECT_TOKEN
       flushInterval: 5_000,
     })
   : null;
+posthog?.on("error", (error) => defaultErrorHandler("posthog", error));
 
 // The account row is the send gate. Drain work already admitted locally before requesting erasure.
 // The deletion review remains open for late events on other nodes until confirmed by the provider.

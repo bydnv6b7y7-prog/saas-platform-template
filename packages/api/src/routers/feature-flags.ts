@@ -9,7 +9,9 @@ import {
   featureFlagRollbackInputSchema,
   featureFlagToggleInputSchema,
   featureFlagUpdateInputSchema,
+  type FeatureFlagValue,
 } from "@northwind/env/feature-flags";
+export type { FeatureFlagValue };
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 

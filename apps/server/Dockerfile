@@ -1,12 +1,12 @@
 # Workspace manifests only, so the dependency layer below is rebuilt when dependencies change, not on every source edit.
-FROM node:24-slim AS manifests
+FROM node:26-slim AS manifests
 WORKDIR /src
 COPY . .
 RUN mkdir /out && cp package.json bun.lock bunfig.toml /out/ \
   && for manifest in apps/*/package.json packages/*/package.json; do mkdir -p "/out/$(dirname "$manifest")" && cp "$manifest" "/out/$manifest"; done
 
-FROM node:24-slim AS base
-COPY --from=oven/bun:1.4.5 /usr/local/bin/bun /usr/local/bin/bun
+FROM node:26-slim AS base
+COPY --from=oven/bun:1.5.0 /usr/local/bin/bun /usr/local/bin/bun
 ENV SKIP_ENV_VALIDATION=1
 # Everything under /app belongs to node, as the process (migration, API, worker, CLIs) runs as node;
 # installing as node avoids a recursive chown that would copy node_modules into another layer.

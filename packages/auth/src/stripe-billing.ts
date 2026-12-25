@@ -19,7 +19,7 @@ import { serverAnalytics } from "./analytics";
 import { createSubscriptionCredits } from "./subscription-credits";
 import { subscriptionUnitAmount } from "./subscription-price";
 
-const STRIPE_API_VERSION = "2026-10-28.endive" as const;
+const STRIPE_API_VERSION = "2026-12-16.endive" as const;
 const CATALOG_TTL_MS = 5 * 60 * 1_000;
 
 type StripeBillingEnvironment = {

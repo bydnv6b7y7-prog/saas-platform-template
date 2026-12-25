@@ -1,12 +1,12 @@
 # Workspace manifests only, so the dependency layer below is rebuilt when dependencies change, not on every source edit.
-FROM node:24-slim AS manifests
+FROM node:26-slim AS manifests
 WORKDIR /src
 COPY . .
 RUN mkdir /out && cp package.json bun.lock bunfig.toml /out/ \
   && for manifest in apps/*/package.json packages/*/package.json; do mkdir -p "/out/$(dirname "$manifest")" && cp "$manifest" "/out/$manifest"; done
 
-FROM node:24-slim AS builder
-COPY --from=oven/bun:1.4.5 /usr/local/bin/bun /usr/local/bin/bun
+FROM node:26-slim AS builder
+COPY --from=oven/bun:1.5.0 /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /app
 ENV SKIP_ENV_VALIDATION=1
 
@@ -31,8 +31,8 @@ ENV VITE_POSTHOG_HOST=${VITE_POSTHOG_HOST}
 ENV NODE_ENV=production
 RUN cd apps/web && bun run build
 
-FROM node:24-slim AS runner
-COPY --from=oven/bun:1.4.5 /usr/local/bin/bun /usr/local/bin/bun
+FROM node:26-slim AS runner
+COPY --from=oven/bun:1.5.0 /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /app
 
 ARG BUILD_SHA=development

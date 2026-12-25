@@ -54,6 +54,8 @@ test("Apple errors distinguish retryable propagation/network failures from perma
   expect(appleError(new APIException(400, 4000185, "test")).code).toBe("UNSUPPORTED_PURCHASE");
   const network = new Error("transport"); network.name = "FetchError";
   expect(appleError(new VerificationException(VerificationStatus.VERIFICATION_FAILURE, network)).retryable).toBe(true);
+  expect(appleError(new VerificationException(VerificationStatus.VERIFICATION_FAILURE, new TypeError("fetch failed"))).retryable).toBe(true);
+  expect(appleError(new VerificationException(VerificationStatus.VERIFICATION_FAILURE, new DOMException("timed out", "TimeoutError"))).retryable).toBe(true);
   expect(appleError(new VerificationException(VerificationStatus.VERIFICATION_FAILURE)).retryable).toBe(false);
   expect(appleError(new VerificationException(VerificationStatus.INVALID_APP_IDENTIFIER))).toMatchObject({
     code: "INVALID_SIGNED_DATA", verificationStatus: VerificationStatus.INVALID_APP_IDENTIFIER, retryable: false,
