@@ -21,7 +21,11 @@ const sleep = (delay: number) => new Promise<void>(resolve => setTimeout(resolve
 
 function networkFailure(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  return ["FetchError", "AbortError", "TimeoutError"].includes(error.name) || (error.cause !== undefined && networkFailure(error.cause));
+  const code = (error as { code?: unknown }).code;
+  return ["FetchError", "AbortError", "TimeoutError", "ConnectionRefused", "FailedToOpenSocket"].includes(error.name)
+    || (error instanceof TypeError && /fetch failed|unable to connect|network|socket/i.test(error.message))
+    || (typeof code === "string" && /^(?:ECONN|ETIMEDOUT|ENOTFOUND|EAI_|EHOST|ENET|EPIPE|UND_ERR_|ConnectionRefused|FailedToOpenSocket)/.test(code))
+    || (error.cause !== undefined && networkFailure(error.cause));
 }
 export function appleError(error: unknown): AppStoreError {
   if (error instanceof AppStoreError) return error;
@@ -63,7 +67,7 @@ class BoundedClient extends AppStoreServerAPIClient {
     const delay = await this.options.store.reserveAppleCall(this.env);
     if (delay) await sleep(delay);
     this.options.onEvent?.({ name: "AppleApiRequested", environment: this.env });
-    return appleRequest(`${urls[this.env]}${path}?${query}`, { method, body, headers }, async until => {
+    return appleRequest(`${urls[this.env]}${path}?${query}`, { method, body: typeof body === "string" || body === undefined ? body : new Uint8Array(body), headers }, async until => {
         await this.options.store.deferAppleCalls(this.env, until);
         this.options.onEvent?.({ name: "AppleRateLimited", environment: this.env });
     });

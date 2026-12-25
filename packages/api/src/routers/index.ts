@@ -7,6 +7,7 @@ import { auditLogRouter } from "./audit-log";
 import { featureFlagsRouter } from "./feature-flags";
 
 export { platformConfigRouters } from "./config";
+export type { ReportZone } from "@northwind/env/admin-reporting";
 
 /** Platform procedures. The product composes the final appRouter (packages/product/src/router.ts). */
 export const platformRouters = {

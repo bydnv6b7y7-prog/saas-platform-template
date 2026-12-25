@@ -24,6 +24,7 @@ type Def<Input, Output> = {
   transformer: false;
   errorShape: any;
   featureFlags: { keyPrefix: false };
+  linkContext: Record<string, unknown>;
 };
 type Overview<V> = SettingsSnapshot<V> & { defaults: V };
 type HistoryEntry<V> = {

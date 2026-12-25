@@ -112,7 +112,7 @@ services:
   # Development inbox: the API delivers every email here when EMAIL_DEV_MAILPIT_URL is set
   # (open http://localhost:8025 to read sign-up codes). Never part of a production deployment.
   mailpit:
-    image: axllent/mailpit:v1.34.0
+    image: axllent/mailpit:v1.35.1
     ports:
       - "${MAILPIT_PORT:-8025}:8025"
     restart: unless-stopped
@@ -121,7 +121,7 @@ services:
   # S3-compatible stand-in for Cloudflare R2 in local end-to-end tests (`docker compose --profile e2e up -d s3`).
   # Signatures are checked like R2's: access key e2e-access-key, secret e2e-secret-key (test/e2e/s3.json).
   s3:
-    image: chrislusf/seaweedfs:3.97
+    image: chrislusf/seaweedfs:4.59
     profiles: ["e2e"]
     command: ["server", "-s3", "-s3.port=8333", "-s3.config=/etc/seaweedfs/s3.json", "-dir=/data", "-volume.max=5"]
     volumes:

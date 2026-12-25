@@ -19,16 +19,16 @@
   "dependencies": {
     "@ag-ui/client": "1.0.5",
     "@ag-ui/core": "1.0.5",
-    "@ag-ui/mastra": "^2.1.0",
-    "@ai-sdk/openai": "^4.0.125",
-    "@copilotkit/runtime": "^1.90.2",
-    "@hono/trpc-server": "^0.4.2",
-    "@hono/zod-openapi": "^1.6.4",
-    "@mastra/client-js": "^1.62.0",
-    "@mastra/core": "^1.86.0",
-    "@mastra/memory": "^1.41.3",
-    "@mastra/observability": "^1.24.3",
-    "@mastra/pg": "^1.38.0",
+    "@ag-ui/mastra": "^2.1.1",
+    "@ai-sdk/openai": "^4.0.144",
+    "@copilotkit/runtime": "^1.93.1",
+    "@hono/trpc-server": "^0.4.3",
+    "@hono/zod-openapi": "^1.7.0",
+    "@mastra/client-js": "^1.66.1",
+    "@mastra/core": "^1.91.0",
+    "@mastra/memory": "^1.45.0",
+    "@mastra/observability": "^1.25.3",
+    "@mastra/pg": "^1.41.1",
     "@northwind/api": "workspace:*",
     "@northwind/auth": "workspace:*",
     "@northwind/better-auth-app-store": "workspace:*",
@@ -45,7 +45,7 @@
   "devDependencies": {
     "@northwind/config": "workspace:*",
     "@types/bun": "catalog:",
-    "tsdown": "^0.23.7",
+    "tsdown": "^0.23.12",
     "typescript": "catalog:"
   }
 }

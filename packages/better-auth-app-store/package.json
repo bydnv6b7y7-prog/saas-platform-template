@@ -17,15 +17,13 @@
     "test": "bun test src"
   },
   "dependencies": {
-    "@apple/app-store-server-library": "3.1.0",
+    "@apple/app-store-server-library": "4.0.0",
     "better-auth": "catalog:",
     "drizzle-orm": "catalog:",
-    "node-fetch": "2.7.0",
     "zod": "catalog:"
   },
   "devDependencies": {
     "@northwind/config": "workspace:*",
-    "@types/node-fetch": "^2.6.13",
     "@types/pg": "^8.23.1",
     "pg": "^8.23.1",
     "typescript": "catalog:"

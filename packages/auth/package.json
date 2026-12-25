@@ -39,7 +39,7 @@
     "better-auth": "catalog:",
     "drizzle-orm": "catalog:",
     "jose": "catalog:",
-    "posthog-node": "^5.74.0",
+    "posthog-node": "^6.13.5",
     "stripe": "catalog:",
     "zod": "catalog:"
   },

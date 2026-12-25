@@ -19,7 +19,9 @@ const id = z.object({ id: z.uuid() });
  * view (signed GET). Mount it in the product router, e.g. `notes: { attachments: createUploadRouter(purpose) }`;
  * the product links confirmed ids to its own rows and calls `userObjects.release` when it drops them.
  */
-export function createUploadRouter(purpose: UserStoragePurpose, store = userObjects) {
+type UploadStore = Pick<typeof userObjects, "usage" | "reserve" | "confirm" | "viewUrl">;
+
+export function createUploadRouter(purpose: UserStoragePurpose, store: UploadStore = userObjects) {
   return router({
     usage: protectedProcedure.query(async ({ ctx }) =>
       store.usage(ctx.session.user.id, purpose, await resolveUserStoragePlan(ctx.session.user))),
